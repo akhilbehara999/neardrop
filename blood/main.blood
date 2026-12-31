@@ -1,0 +1,69 @@
+namespace neardrop
+
+// Protocol bounds are shared by every client. Select bounded chunks for
+// low-memory phones and avoid a division overflow for very large files.
+pub fn chunk_size(total: u64) -> u32 {
+    if total < 4194304 { return 262144 }
+    if total < 67108864 { return 1048576 }
+    4194304
+}
+
+pub fn valid_chunk(chunk: u32) -> bool {
+    chunk == 262144 || chunk == 1048576 || chunk == 4194304
+}
+
+pub fn chunk_count(total: u64, chunk: u32) -> u64 {
+    if !valid_chunk(chunk) { return 0 }
+    let c = chunk.to_u64()
+    total / c + (if total % c == 0 { 0u64 } else { 1u64 })
+}
+
+pub fn valid_offset(total: u64, chunk: u32, offset: u64) -> bool {
+    if !valid_chunk(chunk) || offset > total { return false }
+    offset == total || offset % chunk.to_u64() == 0
+}
+
+pub fn chunk_len(total: u64, chunk: u32, offset: u64) -> u32 {
+    if !valid_offset(total, chunk, offset) { return 0 }
+    let remain = total - offset
+    if remain < chunk.to_u64() { return remain.to_u32() }
+    chunk
+}
+
+@export("nd_chunk_size")
+pub fn nd_chunk_size(total: u64) -> u32 { chunk_size(total) }
+
+@export("nd_chunk_count")
+pub fn nd_chunk_count(total: u64, chunk: u32) -> u64 { chunk_count(total, chunk) }
+
+@export("nd_valid_offset")
+pub fn nd_valid_offset(total: u64, chunk: u32, offset: u64) -> i32 {
+    if valid_offset(total, chunk, offset) { 1 } else { 0 }
+}
+
+@export("nd_chunk_len")
+pub fn nd_chunk_len(total: u64, chunk: u32, offset: u64) -> u32 { chunk_len(total, chunk, offset) }
+
+pub fn main() -> u8 { 0 }
+
+test "adaptive sizes" {
+    assert chunk_size(0) == 262144
+    assert chunk_size(4194303) == 262144
+    assert chunk_size(4194304) == 1048576
+    assert chunk_size(67108864) == 4194304
+}
+test "exact and remainder lengths" {
+    assert chunk_count(0,262144) == 0
+    assert chunk_count(262144,262144) == 1
+    assert chunk_count(262145,262144) == 2
+    assert chunk_len(262145,262144,262144) == 1
+    assert chunk_len(262145,262144,262145) == 0
+}
+test "reject invalid bounds" {
+    assert !valid_offset(1000,0,0)
+    assert !valid_offset(1000,262144,1001)
+    assert !valid_offset(1000000,262144,1)
+    assert valid_offset(1000000,262144,786432)
+    assert valid_offset(1000000,262144,1000000)
+    assert chunk_len(1000000,262144,1) == 0
+}

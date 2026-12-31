@@ -1,0 +1,18 @@
+# Generated artifacts, dependencies and secrets
+tools/
+libs/
+**/build/
+!shared/build/
+shared/build/*
+!shared/build/include/
+!shared/build/native/
+**/*.class
+**/*.apk
+**/*.idsig
+**/*.jks
+**/*.keystore
+**/*.p12
+**/*.pem
+.env
+.env.*
+local.properties

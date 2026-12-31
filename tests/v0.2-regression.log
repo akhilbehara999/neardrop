@@ -1,0 +1,7 @@
+NearDrop v0.2 shared engine regression (31 Dec 2026)
+Blood VM: 3 of 3 passed. Blood check: OK. Lint: zero findings.
+Wasm planner bounds: 0, 1, 262144, 262145, 4194304, 67108864, 100000000 bytes, correct chunk counts.
+Host TLS: bad credentials rejected, denied file rejected, exact pause/resume from 2097152 bytes, SHA and byte equality, idempotent retry, safe duplicate names, empty file, traversal/public endpoint rejected.
+80 MiB loopback TLS: 4194304-byte chunks, SHA match, 1.91s wall including preparation and verification; 42.0 MiB/s effective (host only).
+Windows packaged JAR self-test: QR round-trip, invalid pairing, multi-file/duplicate handling, navigation 960x650, progress 50/100%.
+Android API35 compilation, AAPT/D8, v3 signing, same certificate, 16 KiB zipalign, original native libraries unchanged; physical runtime not tested.

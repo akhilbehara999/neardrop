@@ -1,0 +1,6 @@
+Package {
+    name: "neardrop"
+    version: "0.1.0"
+    entry: "neardrop.main"
+    ffi: Ffi { symbols: ["nd_chunk_size", "nd_chunk_count", "nd_chunk_len", "nd_valid_offset"] }
+}
