@@ -1,18 +1,19 @@
-# NearDrop v0.3.0 — Porcelain & Orange
+# NearDrop v0.4.0 — Porcelain & Orange
 
-NearDrop is an experimental offline-first file sharing utility for Android and Windows. The v0.3.0 preview includes the refreshed interface and expanded transfer features. Physical device and hotspot testing remain pending.
+NearDrop is an experimental offline-first file sharing utility for Android and Windows. The v0.4.0 preview includes the refreshed interface and expanded transfer features and screen casting. This is a production candidate, not a certified stable release. The six pinned Maven dependencies returned no listed advisories in the 2027-01-01 OSV scan after upgrading Bouncy Castle to 1.87; see [security scan](docs/qa/security-scan.md). Physical Android/Windows device and hotspot testing remain pending.
 
-## Download v0.3.0 (preview)
+## Download v0.4.0 (preview)
 
 | Platform | Package |
 | --- | --- |
-| Android 9+ (ARM64, most modern phones) | [ARM64 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-arm64-v8a.apk) |
-| Android 9+ (32-bit ARM) | [ARMv7 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-armeabi-v7a.apk) |
-| Android 9+ (x86_64) | [x86_64 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-x86_64.apk) |
-| Android 9+ (all three architectures) | [Universal APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-universal.apk) |
-| Windows x64 portable | [ZIP with bundled Java](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-Windows-x64.zip) |
+| Android 9+ (ARM64, most modern phones) | [ARM64 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.4.0/NearDrop-0.4.0-arm64-v8a.apk) |
+| Android 9+ (32-bit ARM) | [ARMv7 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.4.0/NearDrop-0.4.0-armeabi-v7a.apk) |
+| Android 9+ (x86_64) | [x86_64 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.4.0/NearDrop-0.4.0-x86_64.apk) |
+| Android 9+ (all three architectures) | [Universal APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.4.0/NearDrop-0.4.0-universal.apk) |
+| Windows x64 installer | [Setup EXE](https://github.com/akhilbehara999/neardrop/releases/download/v0.4.0/NearDrop-0.4.0-Windows-x64-Setup.exe) |
+| Windows x64 portable | [ZIP with bundled Java](https://github.com/akhilbehara999/neardrop/releases/download/v0.4.0/NearDrop-0.4.0-Windows-x64.zip) |
 
-[Release notes and checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.3.0)
+[Release notes and checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.0)
 
 ## Interface
 
@@ -28,7 +29,22 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 
 ![Android interface concept](docs/design/android.jpg)
 
-## What is new
+## New in v0.4
+
+- Transfer folders with relative paths, duplicate rename/skip/replace, and independently approved sharing to up to eight receivers. The folder manifest supports up to 100 files; empty directories are omitted. v0.4 senders need a v0.4 receiver, while the new receiver accepts legacy flat transfers.
+- Adaptive transport buffer and parallel transfer waves based on measured throughput and available memory. Blood's fixed durable chunk boundaries remain unchanged for resume integrity.
+- Trusted nearby receiver identities, with explicit receiver approval still required on every session; no shared credentials or unattended transfer.
+- Explicit plain-text share/copy, safe bounded file previews and local connection/storage diagnostics. No command execution, automatic paste or silent clipboard access.
+- Optional manually initiated GitHub update check and SHA-256 verification. No automatic installation, telemetry or internet requirement for file sharing.
+- Windows installer and Explorer context-menu integration; existing Android Share integration remains. The direct-download Windows executable is unsigned and may show a Windows reputation warning. Keep security protections enabled and verify the release checksums.
+- **Cast:** Android → Windows and Windows → Android screen-only streaming over a local encrypted session, using an explicit device/request-code approval. No audio, remote input, unattended screen capture, recording or cloud. Current implementation uses bounded JPEG frames (up to 1280px per edge and about 12 fps); actual latency and smoothness vary by device/network.
+- **Second Display:** stream an independently extended Windows display to the Android viewer. NearDrop includes an activation guide and verifies the monitor. It does not create a virtual display driver; Windows must first recognize a secondary display from existing hardware or a separately installed trusted, signed display driver. See [Windows setup](desktop/EXTENDED-DISPLAY.md).
+
+![Cast screen (actual desktop render)](docs/screenshots/desktop-cast.png)
+
+![Second display setup guide (actual desktop render)](docs/screenshots/desktop-extended-guide.png)
+
+## Existing core functionality
 
 - Porcelain & Orange visual identity, simple Send and Receive actions, light/dark appearance.
 - Nearby discovery on the same IPv4 subnet; verify the displayed receiver code, confirm the sender request code and approve the pairing. QR and manually copied pairing payload remain fallback options.
@@ -45,20 +61,24 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 2. On the receiver open Receive and choose the local network and destination. Start receiving. The receiver may be discoverable nearby while this session is active.
 3. Sender opens Send; choose the files, then use Nearby with the displayed verification code and receiver confirmation, or use Scan QR (Android), Import QR image (Windows), or Paste pairing code. Treat the actual QR/pairing payload as secret. Don't publish screenshots containing a real pairing code.
 4. Receiver sees an exact file manifest and explicitly approves it. Watch progress and data rate while the send is active. You can pause and later continue, including after restart with the same source files and a new secure pairing; receiver must retain its state and reapprove.
-5. Android stores received files privately until you open/share/export them. Windows saves to the selected folder. Existing files aren't overwritten.
+5. Android stores received files privately until you open/share/export them. Windows saves to the selected folder. Different existing files are never overwritten without the receiver's explicit Replace choice; Rename or Skip are also available.
 
-Windows: extract the full portable ZIP and open NearDrop.cmd; Java runtime is bundled. Allow incoming connections for private trusted networks only if Windows firewall asks. Android: install the right architecture or the universal APK; original package/signing certificate retained. Do not disable security protections.
+Windows: run the setup executable or extract the portable package and open the launcher; the Java runtime is bundled. Allow incoming connections for private trusted networks only if Windows firewall asks. Android: install the right architecture or the universal APK; original package/signing certificate retained. Do not disable security protections.
 
 ## Transport and security
 
 Blood 0.0.28 plans bounded 256 KiB, 1 MiB and 4 MiB chunks and validates offsets. ARM64 uses the original native Blood library; ARMv7 and x86_64 use the exact Blood-compiled WASM mechanically translated through WABT 1.0.42 to native C, tested against the same Wasm outputs. Desktop uses the Blood WASM through Chicory.
 
-Java implements encrypted direct TLS 1.2/1.3, temporary QR-pinned receiver certificates, independent nearby pairing certificate with a manually verified prefix and full TLS pin, a 256-bit transfer token, receiver consent, SHA-256 chunk and final content validation, safe filenames, atomic resume journal, and no-overwrite destination handling. Discovery broadcasts only untrusted metadata on private selected IPv4 subnets; no transfer credential in UDP. IP/Wi-Fi firewall and broadcast filtering can affect discovery; QR/manual remains available.
+Java implements encrypted direct TLS 1.2/1.3, temporary QR-pinned receiver certificates, independent nearby pairing certificate with a manually verified prefix and full TLS pin, a 256-bit transfer token, receiver consent, SHA-256 chunk and final content validation, safe filenames, atomic resume journal, and explicit duplicate destination handling. Discovery broadcasts only untrusted metadata on private selected IPv4 subnets; no transfer credential in UDP. IP/Wi-Fi firewall and broadcast filtering can affect discovery; QR/manual remains available.
 
-No cloud accounts, ads, external server or telemetry. This experimental preview has not had an independent security audit. Use trusted local networks and verify device codes. No production-security guarantee.
+No cloud accounts, ads, external transfer server or telemetry. Only the optional update action connects to GitHub. This experimental preview has not had an independent security audit. Use trusted local networks and verify device codes. No production-security guarantee.
 
 ## Build and tests
 
 Use JDK 21, Android SDK 35/build tools 35 and NDK r27d; WABT 1.0.42 for alternate ABIs. `android/restore-toolchains.sh` restores pinned official tools. Obtain the exact dependencies via `fetch-deps.sh` and validate against `deps-sha256.txt`. `android/build.sh` builds each Android ABI plus universal. The private signing key is deliberately excluded. `desktop/build-desktop.sh` builds the Windows JAR and portable package. The original Blood ARM64 and WASM artifacts and generated compatibility sources are included.
 
 Tests live in `tests/`. Host loopback tests cover Blood chunk boundaries, TLS auth and pinning, explicit approvals, persisted resume across restart, corrupted journal recovery, idempotency, collision-safe saves, exact batch grant enforcement, local UDP discovery with approval, and actual SHA-verified transfers. No physical-device/hotspot performance claims. 
+
+## Production acceptance
+
+See [device test checklist](docs/qa/production-device-checklist.md). A build is not declared production-ready until the actual device matrix and security review pass.

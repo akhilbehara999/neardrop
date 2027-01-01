@@ -1,4 +1,4 @@
-NearDrop 0.3.0 • Windows x64
+NearDrop 0.4.0 • Windows x64
 ============================
 Private local file transfer for Windows and Android. No account or Internet needed.
 
@@ -14,10 +14,10 @@ Private local file transfer for Windows and Android. No account or Internet need
    exact file manifest. SHA-256 verifies each chunk and the final file.
 5. Pause or interrupt a transfer as needed. Pending queue is saved locally.
    Pair again after a restart and retry unchanged files; receiver keeps verified
-   partial data for up to 7 days. Final files are not overwritten. A source that
+   partial data for up to 7 days. Different final files require an explicit Replace choice. A source that
    changed or moved must be selected again.
 6. Transfers shows verified receipts; select to open a file or folder.
-   Settings includes dark appearance and opt-in experimental parallel sending.
+   Settings includes dark appearance and opt-in adaptive parallel sending.
    Parallel mode can use multiple streams for separate large files; speed varies
    according to actual network and storage. It is off by default.
 

@@ -2,13 +2,16 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+(cd "$ROOT" && sha256sum -c deps-sha256.txt)
+diff -u <(awk '{print $2}' "$ROOT/deps-sha256.txt" | sort) <(cd "$ROOT" && find libs -maxdepth 1 -type f -name '*.jar' | sort)
 export JAVA_HOME="${JAVA_HOME:-$ROOT/tools/jdk}"
 export PATH="$JAVA_HOME/bin:$PATH"
 BT="$ROOT/tools/android/android-15"
 SDK="$ROOT/tools/android/android-35/android.jar"
 OUT="$ROOT/android/build"
-VERSION_NAME=0.3.0
-VERSION_CODE=3
+VERSION_NAME=0.4.0
+VERSION_CODE=4
 ALL_ABIS=(arm64-v8a armeabi-v7a x86_64)
 mkdir -p "$OUT"/{classes,dex,assets,dexjars}
 rm -rf "$OUT/classes" "$OUT/assets" "$OUT/lib"

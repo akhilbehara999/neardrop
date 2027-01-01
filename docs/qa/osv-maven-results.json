@@ -1,0 +1,8 @@
+{
+  "org.bouncycastle:bcpkix-jdk18on@1.87": [],
+  "org.bouncycastle:bcprov-jdk18on@1.87": [],
+  "org.bouncycastle:bcutil-jdk18on@1.87": [],
+  "com.google.zxing:core@3.5.3": [],
+  "com.dylibso.chicory:runtime@1.6.1": [],
+  "com.dylibso.chicory:wasm@1.6.1": []
+}

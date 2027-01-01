@@ -1,6 +1,10 @@
 package com.ak.neardrop.core;
 
 import java.math.BigInteger;
+import java.io.*;
+import java.nio.file.*;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.security.*;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
@@ -21,25 +25,58 @@ final class TlsIdentity {
     final String fingerprint;
     private TlsIdentity(SSLContext c,String fp){context=c;fingerprint=fp;}
     static TlsIdentity fresh() throws Exception {
+        return fromStore(makeStore("CN=NearDrop temporary receiver", TimeUnit.HOURS.toMillis(12)));
+    }
+    /** Used only for opt-in persistent Nearby discovery; transfer sessions still use fresh(). */
+    static synchronized TlsIdentity stable(File privateStateDir) throws Exception {
+        Path dir=PrivateState.secureDirectory(privateStateDir);
+        Path file=dir.resolve("device-identity-v1.p12");
+        Path lockFile=dir.resolve("device-identity-v1.lock");
+        if(Files.isSymbolicLink(lockFile))throw new IOException("Invalid device identity lock");
+        try(FileChannel channel=FileChannel.open(lockFile,StandardOpenOption.CREATE,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
+            FileLock lock=channel.lock()){
+            PrivateState.restrictFile(lockFile);
+            if(Files.exists(file,LinkOption.NOFOLLOW_LINKS)){
+                PrivateState.requireRegular(file,64*1024);
+                PrivateState.restrictFile(file);
+                KeyStore store=KeyStore.getInstance("PKCS12");
+                try(InputStream in=Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)){store.load(in,new char[0]);}
+                X509Certificate cert=(X509Certificate)store.getCertificate("neardrop");
+                if(cert==null||!store.isKeyEntry("neardrop"))throw new GeneralSecurityException("Invalid saved NearDrop identity");
+                // Do not silently replace a key/expire its trusted pins. Report the error.
+                cert.checkValidity();cert.verify(cert.getPublicKey());
+                return fromStore(store);
+            }
+            KeyStore store=makeStore("CN=NearDrop local device",TimeUnit.DAYS.toMillis(3650));
+            PrivateState.write(file,out->{try{store.store(out,new char[0]);}catch(GeneralSecurityException e){throw new IOException("Unable to save device identity",e);}});
+            return fromStore(store);
+        }
+    }
+    private static KeyStore makeStore(String subject,long validity)throws Exception{
         SecureRandom random=new SecureRandom();
         KeyPairGenerator kpg=KeyPairGenerator.getInstance("EC");
         kpg.initialize(new ECGenParameterSpec("secp256r1"),random);
         KeyPair kp=kpg.generateKeyPair();
-        X500Name name=new X500Name("CN=NearDrop temporary receiver");
+        X500Name name=new X500Name(subject);
         long now=System.currentTimeMillis();
         X509CertificateHolder h=new JcaX509v3CertificateBuilder(name,
             new BigInteger(159,random).add(BigInteger.ONE),
-            new Date(now-TimeUnit.MINUTES.toMillis(5)),new Date(now+TimeUnit.HOURS.toMillis(12)),
+            new Date(now-TimeUnit.MINUTES.toMillis(5)),new Date(now+validity),
             name,kp.getPublic()).build(new JcaContentSignerBuilder("SHA256withECDSA").build(kp.getPrivate()));
         X509Certificate cert=new JcaX509CertificateConverter().getCertificate(h);
         cert.verify(kp.getPublic());
         KeyStore store=KeyStore.getInstance("PKCS12");store.load(null,null);
         char[] password=new char[0];
         store.setKeyEntry("neardrop",kp.getPrivate(),password,new java.security.cert.Certificate[]{cert});
+        return store;
+    }
+    private static TlsIdentity fromStore(KeyStore store)throws Exception{
+        X509Certificate cert=(X509Certificate)store.getCertificate("neardrop");
+        if(cert==null)throw new GeneralSecurityException("Missing certificate");
         KeyManagerFactory km=KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        km.init(store,password);
+        km.init(store,new char[0]);
         SSLContext context=SSLContext.getInstance("TLS");
-        context.init(km.getKeyManagers(),null,random);
+        context.init(km.getKeyManagers(),null,new SecureRandom());
         return new TlsIdentity(context,TransferEngine.hex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded())));
     }
     static SSLContext pinnedClient(String fp)throws Exception {

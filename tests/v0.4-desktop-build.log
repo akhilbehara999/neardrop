@@ -1,0 +1,8 @@
+libs/bcpkix-jdk18on-1.87.jar: OK
+libs/bcprov-jdk18on-1.87.jar: OK
+libs/bcutil-jdk18on-1.87.jar: OK
+libs/core-3.5.3.jar: OK
+libs/runtime-1.6.1.jar: OK
+libs/wasm-1.6.1.jar: OK
+Desktop self-test: QR encoding/decoding, pairing validation, multi-file/duplicate handling, sidebar navigation, verified/parallel progress, persistence and dark mode passed
+Desktop self-test: QR encoding/decoding, pairing validation, multi-file/duplicate handling, sidebar navigation, verified/parallel progress, persistence and dark mode passed

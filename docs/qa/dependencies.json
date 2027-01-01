@@ -1,0 +1,50 @@
+{
+  "components": [
+    {
+      "ecosystem": "Maven",
+      "name": "org.bouncycastle:bcpkix-jdk18on",
+      "version": "1.87"
+    },
+    {
+      "ecosystem": "Maven",
+      "name": "org.bouncycastle:bcprov-jdk18on",
+      "version": "1.87"
+    },
+    {
+      "ecosystem": "Maven",
+      "name": "org.bouncycastle:bcutil-jdk18on",
+      "version": "1.87"
+    },
+    {
+      "ecosystem": "Maven",
+      "name": "com.google.zxing:core",
+      "version": "3.5.3"
+    },
+    {
+      "ecosystem": "Maven",
+      "name": "com.dylibso.chicory:runtime",
+      "version": "1.6.1"
+    },
+    {
+      "ecosystem": "Maven",
+      "name": "com.dylibso.chicory:wasm",
+      "version": "1.6.1"
+    },
+    {
+      "name": "Blood",
+      "version": "0.0.28"
+    },
+    {
+      "name": "WABT",
+      "version": "1.0.42"
+    },
+    {
+      "name": "Temurin Windows JRE",
+      "version": "21.0.13.1+2"
+    },
+    {
+      "name": "NSIS",
+      "version": "3.11-1"
+    }
+  ]
+}

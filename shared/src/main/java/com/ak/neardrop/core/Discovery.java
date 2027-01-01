@@ -65,7 +65,14 @@ public final class Discovery {
      * Close it together with the corresponding transfer receiver. Failure to bind the
      * nearby port leaves QR/manual Receive available. */
     public static Advertiser advertise(Pairing pairing, String visibleName, Approval approval) throws Exception {
-        return new Advertiser(Objects.requireNonNull(pairing), safeName(visibleName), Objects.requireNonNull(approval));
+        return new Advertiser(Objects.requireNonNull(pairing), safeName(visibleName), Objects.requireNonNull(approval), null);
+    }
+
+    /** Optional persistent device identity; never pass a public/shared folder. Still
+     * explicitly starts Receive and requires both pairing and file-level consent. */
+    public static Advertiser advertise(Pairing pairing,String visibleName,Approval approval,File privateIdentityDir)throws Exception{
+        return new Advertiser(Objects.requireNonNull(pairing),safeName(visibleName),Objects.requireNonNull(approval),
+                Objects.requireNonNull(privateIdentityDir));
     }
 
     public static final class Advertiser implements AutoCloseable {
@@ -85,11 +92,11 @@ public final class Discovery {
         private volatile SSLSocket activeSocket;
         private volatile Future<Boolean> activeApproval;
 
-        private Advertiser(Pairing pairing, String name, Approval approval) throws Exception {
+        private Advertiser(Pairing pairing, String name, Approval approval, File privateIdentityDir) throws Exception {
             this.pairing = pairing;
             this.approval = approval;
             this.deviceName = name;
-            TlsIdentity identity = TlsIdentity.fresh();
+            TlsIdentity identity = privateIdentityDir==null ? TlsIdentity.fresh() : TlsIdentity.stable(privateIdentityDir);
             fingerprint = identity.fingerprint;
             InetAddress local = InetAddress.getByName(pairing.host); // numeric literal, checked by Pairing
             boundAddress = local;
@@ -322,6 +329,21 @@ public final class Discovery {
 
     public static Pairing connect(Nearby nearby, String typedReceiverCode, String senderName, String requestCode,
                                   AtomicBoolean cancelled) throws Exception {
+        return connectVerified(nearby,typedReceiverCode,senderName,requestCode,cancelled).pairing;
+    }
+
+    /** Proof object constructed only after full certificate pin verification and
+     * recipient approval. Save this object only after the user explicitly consents. */
+    public static final class VerifiedConnection {
+        public final Pairing pairing;
+        public final String name,fingerprint;
+        private VerifiedConnection(Pairing pairing,Nearby nearby){
+            this.pairing=pairing;name=nearby.name;fingerprint=nearby.fingerprint;
+        }
+    }
+
+    public static VerifiedConnection connectVerified(Nearby nearby,String typedReceiverCode,String senderName,
+            String requestCode,AtomicBoolean cancelled)throws Exception{
         Objects.requireNonNull(nearby, "nearby");
         // Code is obtained from the receiver's physical screen, never from UDP.
         String typed = typedReceiverCode == null ? "" :
@@ -330,6 +352,19 @@ public final class Discovery {
                 typed.getBytes(StandardCharsets.US_ASCII),
                 nearby.fingerprint.substring(0, 12).getBytes(StandardCharsets.US_ASCII)))
             throw new SecurityException("Receiver verification code does not match. Check the receiver screen or use QR.");
+        return new VerifiedConnection(connectPinned(nearby,senderName,requestCode,cancelled),nearby);
+    }
+
+    /** Saved full fingerprint replaces retyping the verification code, but NEVER
+     * skips the receiver's live request-code comparison or file-level consent. */
+    public static Pairing connectTrusted(Nearby nearby,TrustedDevices devices,String senderName,
+            String requestCode,AtomicBoolean cancelled)throws Exception{
+        if(!Objects.requireNonNull(devices).matches(Objects.requireNonNull(nearby)))
+            throw new SecurityException("Device identity is not saved or has changed. Verify its current code.");
+        return connectPinned(nearby,senderName,requestCode,cancelled);
+    }
+    private static Pairing connectPinned(Nearby nearby,String senderName,String requestCode,
+            AtomicBoolean cancelled)throws Exception{
         if (!validRequestCode(requestCode)) throw new IllegalArgumentException("Invalid sender request code");
         if (!Pairing.localIpv4(nearby.host)) throw new IllegalArgumentException("Non-local discovery endpoint");
         if (cancelled(cancelled)) throw new InterruptedIOException("Pairing cancelled");

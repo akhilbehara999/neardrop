@@ -1,0 +1,66 @@
+=== PlannerSmoke ===
+0 size 262144 count 0
+1 size 262144 count 1
+262144 size 262144 count 1
+262145 size 262144 count 2
+4194304 size 1048576 count 4
+67108864 size 4194304 count 16
+100000000 size 4194304 count 24
+=== CoreSmoke ===
+status: Preparing random.bin…
+status: Waiting for receiver: random.bin…
+bad pairing rejected
+status: Preparing random.bin…
+bad pairing rejected
+status: Preparing denied.bin…
+status: Connection ended. Retry the same file to resume if needed.
+status: Waiting for receiver: denied.bin…
+status: Preparing random.bin…
+status: Waiting for receiver: random.bin…
+status: Sending random.bin
+status: Connection ended. Retry the same file to resume if needed.
+pause confirmed: Transfer paused. Retry the same file and pairing code to resume.
+status: Preparing random.bin…
+status: Waiting for receiver: random.bin…
+status: Resuming random.bin
+Resume offset=2097152; sha/byte equality OK; remaining transfer wall ms=271
+status: Preparing random.bin…
+status: Waiting for receiver: random.bin…
+status: Preparing random.bin…
+status: Waiting for receiver: random.bin…
+status: Sending random.bin
+status: Preparing empty.txt…
+status: Waiting for receiver: empty.txt…
+status: Sending empty.txt
+ALL CORE TESTS PASSED
+=== LargeSmoke ===
+80 MiB loopback TLS, Blood chunk=4194304, SHA match, 1.32s wall incl preparation and verification, 60.6 MiB/s effective
+=== com.ak.neardrop.core.V03Smoke ===
+Restart resume offset=5242880; fresh consent and SHA verified
+Corruption recovery offset=1048576; fresh consent and SHA verified
+Batch rejection; exact manifest approval; spoofed grant/manifest rejected; SHA verified
+Expired state removed; unrelated file retained; second listener and symlink rejected
+Host loopback only: 1 stream(s), 60 MiB, 0.40s, 151.7 MiB/s; SHA verified
+Host loopback only: 2 stream(s), 60 MiB, 0.36s, 167.4 MiB/s; SHA verified
+Host loopback only: 3 stream(s), 60 MiB, 0.19s, 321.7 MiB/s; SHA verified
+ALL V0.3 HOST TESTS PASSED
+=== com.ak.neardrop.core.DiscoverySmoke ===
+DISCOVERY SMOKE PASSED: real UDP; no secret in advertisement; strict local endpoints; wrong code / full TLS pin rejected; explicit deny/approve; actual file transfer; cancellation/stop; late approval revoked
+=== com.ak.neardrop.core.V04TransferSmoke ===
+Path controls passed: traversal/absolute/reserved names, symlink source and receiver, prefix/case collisions, legacy path spoofing
+Nested files, duplicate basenames in separate directories, zero bytes and nested idempotent receipt verified
+Duplicate consent, skip, rename, replace, SHA-verified reuse passed
+Interrupted nested adaptive transfer resumed at verified offset 5242880
+Adaptive bounded write/concurrency policy exercised; one-to-many independent consent and continuation verified
+ALL V0.4 TRANSFER SMOKE TESTS PASSED
+=== com.ak.neardrop.core.UtilitySmoke ===
+Utility update fixture: SHA-256, wrong digest/size, untrusted URL, draft, malformed JSON, downgrade rejected.
+UTILITY SMOKE PASSED: 49 checks; actual UDP/pinned TLS, stable device key across restart, explicit pairing/file consent, clipboard exact, diagnostics and update integrity.
+=== com.ak.neardrop.core.CastSmoke ===
+CastSmoke passed: exact JPEG TLS loopback, bounded JPEG dimensions, private IP restriction, distinct protocol, wrong pin/token, denial, no data before approval, heartbeats, one-use code and stop before approval.
+=== com.ak.neardrop.desktop.CastDesktopSmoke ===
+CastDesktopSmoke passed: real desktop panel layout and JPEG encoder/decoder.
+=== com.ak.neardrop.desktop.ExtendedDisplaySmoke ===
+ExtendedDisplaySmoke: 25 checks passed; native Windows API and physical extension pending.
+=== com.ak.neardrop.desktop.LaunchInboxSmoke ===
+LaunchInboxSmoke passed: real secondary-process exclusive lock, Unicode/path forwarding, one-time drain, malformed input rejection, bounded inbox and restart.

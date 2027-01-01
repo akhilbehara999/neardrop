@@ -72,7 +72,7 @@ final class ResumeStore implements Closeable {
             try(DataInputStream in=new DataInputStream(Files.newInputStream(s.meta,READ,NOFOLLOW_LINKS))){
                 byte[] h=new byte[32];int magic=in.readInt();String n=in.readUTF();long t=in.readLong();int c=in.readInt();in.readFully(h);String planned=in.readUTF();
                 existing=magic==MAGIC&&name.equals(n)&&size==t&&chunk==c&&MessageDigest.isEqual(h,expected)&&in.read()==-1;
-                if(existing&&!planned.isEmpty())s.planned=TransferEngine.safeName(planned);
+                if(existing&&!planned.isEmpty())s.planned=TransferPaths.relative(planned);
             }catch(IOException|RuntimeException ignored){existing=false;}
         }
         if(!existing){
@@ -81,7 +81,7 @@ final class ResumeStore implements Closeable {
         }
         // A recorded destination is never trusted by name alone.
         if(!s.planned.isEmpty()){
-            File f=new File(target,s.planned);
+            File f=TransferPaths.destination(target,s.planned,false);
             if(!Files.exists(s.part,NOFOLLOW_LINKS)&&Files.isRegularFile(f.toPath(),NOFOLLOW_LINKS)&&f.length()==size&&MessageDigest.isEqual(TransferEngine.fileHash(f,null),expected)){
                 s.completed=f;s.verified=size;Files.deleteIfExists(s.journal);touch(s);return s;
             }
@@ -125,7 +125,7 @@ final class ResumeStore implements Closeable {
         try{Files.move(tmp,s.meta,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
         catch(AtomicMoveNotSupportedException e){Files.deleteIfExists(tmp);throw new IOException("Receive storage does not support atomic resume metadata",e);}
     }
-    void planned(State s,File destination)throws IOException{s.planned=TransferEngine.safeName(destination.getName());writeMeta(s);}
+    void planned(State s,File destination)throws IOException{s.planned=TransferPaths.relativeTo(target,destination);writeMeta(s);}
     void finished(State s,File destination)throws IOException{s.completed=destination;s.verified=s.size;Files.deleteIfExists(s.journal);touch(s);}
     void reset(State s)throws IOException{Files.deleteIfExists(s.meta);Files.deleteIfExists(s.part);Files.deleteIfExists(s.journal);}
     @Override public void close()throws IOException{try{lock.release();}finally{lockChannel.close();}}

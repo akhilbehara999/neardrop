@@ -1,0 +1,39 @@
+libs/bcpkix-jdk18on-1.87.jar: OK
+libs/bcprov-jdk18on-1.87.jar: OK
+libs/bcutil-jdk18on-1.87.jar: OK
+libs/core-3.5.3.jar: OK
+libs/runtime-1.6.1.jar: OK
+libs/wasm-1.6.1.jar: OK
+shared/build/native/arm64-v8a/libneardropcore.so: OK
+shared/build/native/arm64-v8a/libneardropjni.so: OK
+shared/build/native/armeabi-v7a/libneardropcore.so: OK
+shared/build/native/armeabi-v7a/libneardropjni.so: OK
+shared/build/native/x86_64/libneardropcore.so: OK
+shared/build/native/x86_64/libneardropjni.so: OK
+warning: [options] bootstrap class path not set in conjunction with -source 8
+warning: [options] source value 8 is obsolete and will be removed in a future release
+warning: [options] target value 8 is obsolete and will be removed in a future release
+warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+4 warnings
+package: name='com.ak.neardrop' versionCode='4' versionName='0.4.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+sdkVersion:'28'
+targetSdkVersion:'35'
+native-code: 'arm64-v8a'
+cce713d6beff62deb033acbcdb23d19da555c23a9b9c7423d621628412c4feb2  android/build/NearDrop-0.4.0-arm64-v8a.apk
+package: name='com.ak.neardrop' versionCode='4' versionName='0.4.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+sdkVersion:'28'
+targetSdkVersion:'35'
+native-code: 'armeabi-v7a'
+406f369d60ed8ecbb6cb620928814ef752d4cec17ab3e3ddcba48d58aaec3b27  android/build/NearDrop-0.4.0-armeabi-v7a.apk
+package: name='com.ak.neardrop' versionCode='4' versionName='0.4.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+sdkVersion:'28'
+targetSdkVersion:'35'
+native-code: 'x86_64'
+4058a0d864f1c807753c393c7f01dfae2348e8abf5412941271104599b240829  android/build/NearDrop-0.4.0-x86_64.apk
+package: name='com.ak.neardrop' versionCode='4' versionName='0.4.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+sdkVersion:'28'
+targetSdkVersion:'35'
+native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'
+95cb58461876a216309dfe45df0007b766d7f3cf04266980f63129df562b2233  android/build/NearDrop-0.4.0-universal.apk

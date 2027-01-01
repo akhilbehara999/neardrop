@@ -26,13 +26,17 @@ import com.ak.neardrop.core.Pairing;
 import com.ak.neardrop.core.ChunkPlan;
 import com.ak.neardrop.core.TransferEngine;
 import com.ak.neardrop.core.Discovery;
+import com.ak.neardrop.core.TrustedDevices;
+import com.ak.neardrop.core.ClipboardShare;
+import com.ak.neardrop.core.NetworkDiagnostics;
+import com.ak.neardrop.core.UpdateManager;
 import com.google.zxing.*;
 import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeWriter;
 
 public class MainActivity extends Activity {
     private int BG=0xfff7f5f0, PANEL=0xfffdfbf7, STROKE=0xffded8ce, MINT=0xfff04e28, TEXT=0xff20211f, MUTED=0xff57544e, RED=0xffa72d35, TINT=0xfff0e5d4, GREEN=0xff366b49;
-    private static final int PICK=21,SAVE=22,CAMERA_PERMISSION=23,NOTIFICATION_PERMISSION=24,MAX_BATCH=100;
+    private static final int PICK=21,SAVE=22,CAMERA_PERMISSION=23,NOTIFICATION_PERMISSION=24,FOLDER_PICK=25,PREFERRED_FOLDER=26,VERIFY_APK=27,MAX_BATCH=100;
     private static final long MAX_FILE=1L<<40;
     private boolean dark,experimental;
     private volatile Discovery.Advertiser advertiser;
@@ -56,6 +60,7 @@ public class MainActivity extends Activity {
     private final ArrayList<Staged> batch=new ArrayList<>();
     private final ArrayList<Staged> sentThisSession=new ArrayList<>();
     private volatile boolean stagingNow,discardAfterCancel,paused,securePeer;
+    private final Map<String,Integer> skippedReceivers=new HashMap<>();
     private volatile String transferStatus="Ready";
     private volatile long speed;
     private TextView activeHeadline,activePercent,activeRate;
@@ -71,6 +76,14 @@ public class MainActivity extends Activity {
     private String pairText;
     private final ArrayList<File> recent=new ArrayList<>();
     private Pairing peer;
+    private final ArrayList<Pairing> extraPeers=new ArrayList<>();
+    private boolean addingPeer;
+    private final HashSet<String> satisfiedPeers=new HashSet<>();
+    private TrustedDevices trustedStore;
+    private UpdateManager.Release updateRelease;
+    private File privateIdentityDir(){return new File(getFilesDir(),"network-identity");}
+    private File trustedStoreDir(){return new File(getFilesDir(),"trusted-devices");}
+    private void clearRecipients(){peer=null;extraPeers.clear();satisfiedPeers.clear();addingPeer=false;}
     private File export;
     private String screen="home";
     private volatile long started;
@@ -84,7 +97,7 @@ public class MainActivity extends Activity {
         if(dark){setTheme(getResources().getIdentifier("AppDark","style",getPackageName()));BG=0xff201e1b;PANEL=0xff302c27;STROKE=0xff51483f;MINT=0xffff7956;TEXT=0xfff7f5f0;MUTED=0xffc4b9ae;RED=0xffffa2a2;TINT=0xff3d3026;GREEN=0xff8bc9a0;}
         super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         if(Build.VERSION.SDK_INT>=29)getWindow().setNavigationBarContrastEnforced(false);
-        restoreState();
+        restoreState();try{trustedStore=new TrustedDevices(trustedStoreDir());}catch(Exception ignored){trustedStore=null;}
         TransferService.stopCallback=()->{if(activeSend){paused=true;cancel.set(true);status("Pausing at verified checkpoint…");}if(receivingWanted)stopReceive();};
         try{ChunkPlan.useNative();plannerReady=true;}
         catch(Exception|LinkageError nativeFailure){try(InputStream in=getAssets().open("neardrop-core.wasm")){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[8192];for(int n;(n=in.read(b))>=0;)if(n>0)out.write(b,0,n);ChunkPlan.install(out.toByteArray());plannerReady=ChunkPlan.size(1)>0;}catch(Exception|LinkageError wasmFailure){plannerReady=false;}}
@@ -104,9 +117,13 @@ public class MainActivity extends Activity {
         try{ClipData c=i.getClipData();if(c!=null)for(int j=0;j<c.getItemCount()&&uris.size()<MAX_BATCH;j++)uris.add(c.getItemAt(j).getUri());if(Intent.ACTION_SEND_MULTIPLE.equals(i.getAction())){ArrayList<Uri> items=i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(items!=null)for(Uri u:items)if(uris.size()<MAX_BATCH)uris.add(u);}else uris.add(i.getParcelableExtra(Intent.EXTRA_STREAM));}catch(Exception e){error("Shared attachment unavailable");}
         setIntent(new Intent(this,MainActivity.class));
         ArrayList<Uri> accepted=new ArrayList<>();for(Uri u:uris)if(u!=null&&"content".equals(u.getScheme()))accepted.add(u);
-        if(accepted.isEmpty()){error("Share files or photos with NearDrop using the Android share menu.");return;}
+        if(accepted.isEmpty()){
+            CharSequence shared=i.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            if(shared!=null){if(!activeSend&&!receivingWanted&&pending.isEmpty()){clearRecipients();clipboardDialog(shared.toString());}else error("Finish or discard the active transfer before sharing text.");return;}
+            error("Share files or text with NearDrop using the Android share menu.");return;
+        }
         if(activeSend||receivingWanted){error("Finish or pause the active session before sharing more files.");return;}
-        Runnable stage=()->{peer=null;stageAndSend(accepted,false);};
+        Runnable stage=()->{clearRecipients();stageAndSend(accepted,false);};
         if(!pending.isEmpty())new AlertDialog.Builder(this).setTitle("Replace saved transfer?").setMessage("Your paused transfer is stored locally. Discard it to prepare the new shared files.").setPositiveButton("Replace",(d,w)->{discardPending();stage.run();}).setNegativeButton("Keep",null).show();else stage.run();
     }
     private int dp(float x){ return (int)(x*getResources().getDisplayMetrics().density+.5f); }
@@ -188,11 +205,13 @@ public class MainActivity extends Activity {
         LinearLayout action=horizontal();LinearLayout send=homeAction("Send","send",true,()->{if(activeSend||!pending.isEmpty()||!batch.isEmpty()&&paused)showActive();else showSend();});LinearLayout recv=homeAction("Receive","receive",false,this::chooseNetwork);
         send.setEnabled(plannerReady);recv.setEnabled(plannerReady);send.setAlpha(plannerReady?1f:.45f);recv.setAlpha(plannerReady?1f:.45f);
         action.addView(send,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams t=new LinearLayout.LayoutParams(0,-2,1);t.leftMargin=dp(10);action.addView(recv,t);add(body,action,14);
+        LinearLayout quick=horizontal();Button clip=button("Share text",false,()->clipboardDialog(null));Button casts=button("Cast",false,this::openCast);
+        quick.addView(clip,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams qp=new LinearLayout.LayoutParams(0,-2,1);qp.leftMargin=dp(10);quick.addView(casts,qp);add(body,quick,9);
         LinearLayout header=horizontal();TextView label=text("Nearby devices",22,TEXT,true);header.addView(label,new LinearLayout.LayoutParams(0,-2,1));TextView find=text("Find devices",15,accentText(),true);find.setGravity(Gravity.CENTER);find.setMinHeight(dp(48));find.setPadding(dp(5),0,0,0);find.setOnClickListener(v->{if(activeSend||receivingWanted){error("Finish the active session before finding another receiver.");return;}findNearby();});header.addView(find,new LinearLayout.LayoutParams(-2,-2));add(body,header,10);
         boolean fresh=homeScanned&&SystemClock.elapsedRealtime()-nearbyFoundAt<60000&&!localAddresses().isEmpty();
         divider(body);
         if(!fresh||homeNearby.isEmpty()){TextView empty=text(fresh?"No receivers found. Ask the other device to open Receive, then try again.":"Open Receive on another device, then tap Find devices.",14,MUTED,false);add(body,empty,12);}
-        else for(Discovery.Nearby device:homeNearby){LinearLayout row=horizontal();row.setPadding(dp(4),dp(11),dp(4),dp(11));icon("device",TEXT,31,row);LinearLayout info=new LinearLayout(this);info.setOrientation(1);LinearLayout.LayoutParams inf=new LinearLayout.LayoutParams(0,-2,1);inf.leftMargin=dp(14);row.addView(info,inf);TextView n=text(device.name,16,TEXT,true);n.setMaxLines(2);add(info,n,0);add(info,text(device.host+" • Verify to pair",13,MUTED,false),2);TextView pair=text("Pair",15,accentText(),true);pair.setPadding(dp(10),0,dp(4),0);pair.setGravity(Gravity.CENTER);pair.setMinHeight(dp(48));pair.setOnClickListener(v->{if(activeSend||receivingWanted){error("Finish the active session first.");return;}enterVerification(device);});row.addView(pair,new LinearLayout.LayoutParams(-2,-2));add(body,row,0);divider(body);}
+        else for(Discovery.Nearby device:homeNearby){LinearLayout row=horizontal();row.setPadding(dp(4),dp(11),dp(4),dp(11));icon("device",TEXT,31,row);LinearLayout info=new LinearLayout(this);info.setOrientation(1);LinearLayout.LayoutParams inf=new LinearLayout.LayoutParams(0,-2,1);inf.leftMargin=dp(14);row.addView(info,inf);TextView n=text(device.name,16,TEXT,true);n.setMaxLines(2);add(info,n,0);add(info,text(device.host+(isTrusted(device)?" • Saved identity":" • Verify to pair"),13,MUTED,false),2);TextView pair=text("Pair",15,accentText(),true);pair.setPadding(dp(10),0,dp(4),0);pair.setGravity(Gravity.CENTER);pair.setMinHeight(dp(48));pair.setOnClickListener(v->{if(activeSend||receivingWanted){error("Finish the active session first.");return;}enterVerification(device);});row.addView(pair,new LinearLayout.LayoutParams(-2,-2));add(body,row,0);divider(body);}
     }
     private void showSettings(){
         layout("settings","Settings","Manage the way NearDrop connects.");
@@ -200,9 +219,13 @@ public class MainActivity extends Activity {
         LinearLayout network=card();add(network,text("Local connection",20,TEXT,true),0);add(network,text("Connect both devices to the same Wi-Fi or existing hotspot. Mobile data is not required.",14,MUTED,false),6);
         add(network,button("Wi-Fi / hotspot settings",true,this::networkHelp),12);add(body,network,16);
         LinearLayout appearanceCard=card();add(appearanceCard,text("Appearance",20,TEXT,true),0);Switch appearance=new Switch(this);appearance.setText("Dark mode");appearance.setTextColor(TEXT);appearance.setChecked(dark);appearance.setOnCheckedChangeListener((v,on)->{if(on==dark)return;if(activeSend||receivingWanted){appearance.setChecked(dark);error("Finish the active session before changing appearance.");return;}prefs().edit().putBoolean("dark",on).apply();recreate();});add(appearanceCard,appearance,9);add(body,appearanceCard,12);
-        LinearLayout tuning=card();add(tuning,text("Transfer performance",20,TEXT,true),0);Switch fast=new Switch(this);fast.setText("Experimental parallel mode");fast.setTextColor(TEXT);fast.setChecked(experimental);fast.setEnabled(!activeSend);fast.setOnCheckedChangeListener((v,on)->{experimental=on;prefs().edit().putBoolean("parallel",on).apply();});add(tuning,fast,9);add(tuning,text("Default is one stream. Experimental mode may use two streams for eligible multi-file batches. Actual speed depends on the local network and storage.",13,MUTED,false),6);add(body,tuning,12);
+        LinearLayout tuning=card();add(tuning,text("Transfer performance",20,TEXT,true),0);Switch fast=new Switch(this);fast.setText("Adaptive parallel mode");fast.setTextColor(TEXT);fast.setChecked(experimental);fast.setEnabled(!activeSend);fast.setOnCheckedChangeListener((v,on)->{experimental=on;prefs().edit().putBoolean("parallel",on).apply();});add(tuning,fast,9);add(tuning,text("NearDrop adjusts buffered transfer performance to measured network conditions. Optional parallel mode can use up to three streams for compatible multi-file transfers.",13,MUTED,false),6);add(body,tuning,12);
         LinearLayout privacy=card();add(privacy,text("Privacy & storage",20,TEXT,true),0);add(privacy,text("Pair with a trusted device. Files transfer locally using encrypted connections and never go through the cloud. Received files remain private until you save a copy.",14,MUTED,false),6);
-        add(privacy,button("View received files",false,this::showRecent),12);add(body,privacy,12);add(body,centered("NearDrop 0.3.0 • Local only",12,MUTED,false),24);
+        add(privacy,button("View received files",false,this::showRecent),12);add(privacy,button("Preferred save folder",false,this::choosePreferredFolder),8);
+        add(privacy,text(prefs().contains("exportFolder")?"Preferred folder selected. Choose another folder whenever needed.":"No preferred folder selected.",13,MUTED,false),4);add(body,privacy,12);
+        LinearLayout tools=card();add(tools,text("Devices & diagnostics",20,TEXT,true),0);add(tools,button("Trusted devices",false,this::showTrustedDevices),10);
+        add(tools,button("Network and storage check",false,this::checkNetwork),8);add(tools,button("Check for updates",false,this::checkUpdates),8);add(tools,text("Update checks contact GitHub only when you request them. Sharing and casting stay local.",13,MUTED,false),6);add(body,tools,12);
+        add(body,centered("NearDrop 0.4.0 • Local sharing",12,MUTED,false),24);
     }
     private void networkHelp(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text("No router? Set up a phone hotspot",18,TEXT,true),0);
@@ -217,9 +240,16 @@ public class MainActivity extends Activity {
         LinearLayout c=card();add(c,text("1  Pair with a device",20,TEXT,true),0);
         summary=text(peer==null?"Scan the receiver’s NearDrop QR code or paste the full pairing code.":("Paired with "+peer.host+":"+peer.port+" • verifies securely when sending"),15,peer==null?MUTED:accentText(),false);add(c,summary,7);
         add(c,actionRow("Find nearby devices","wifi",true,this::findNearby),14);
-        add(c,actionRow("Scan QR code","qr",false,this::scanPermission),9);add(c,actionRow("Paste pairing code","copy",false,this::pasteCode),9);add(body,c,14);
+        add(c,actionRow("Scan QR code","qr",false,this::scanPermission),9);add(c,actionRow("Paste pairing code","copy",false,this::pasteCode),9);
+        if(peer!=null){
+            add(c,text((1+extraPeers.size())+" receiver"+(extraPeers.isEmpty()?"":"s")+" selected. Each must approve the exact incoming files.",14,MUTED,false),10);
+            for(Pairing p:extraPeers){LinearLayout row=horizontal();row.addView(text(p.host+" • "+p.fingerprint.substring(0,8).toUpperCase(Locale.ROOT),13,TEXT,false),new LinearLayout.LayoutParams(0,-2,1));Button remove=button("Remove",false,()->{extraPeers.remove(p);satisfiedPeers.remove(p.fingerprint);showSend();});row.addView(remove);add(c,row,5);}
+            if(extraPeers.size()<7)add(c,button(addingPeer?"Cancel extra receiver":"Add another receiver",false,()->{addingPeer=!addingPeer;showSend();}),9);
+            if(addingPeer)add(c,text("Find, scan or paste the next receiver’s fresh pairing details.",13,accentText(),true),6);
+        }add(body,c,14);
         LinearLayout f=card();add(f,text("2  Select files",20,TEXT,true),0);add(f,text("Photos, videos, documents and more. You can choose multiple files.",14,MUTED,false),7);
-        browseButton=button("Browse files",true,this::pickFiles);browseButton.setEnabled(peer!=null);browseButton.setAlpha(peer!=null?1f:.45f);add(f,browseButton,13);add(body,f,12);
+        browseButton=button("Browse files",true,this::pickFiles);browseButton.setEnabled(peer!=null);browseButton.setAlpha(peer!=null?1f:.45f);add(f,browseButton,13);Button folder=button("Browse folder",false,this::pickFolder);folder.setEnabled(peer!=null);folder.setAlpha(peer!=null?1f:.45f);add(f,folder,8);
+        Button clip=button("Share text or link",false,()->clipboardDialog(null));clip.setEnabled(peer!=null);clip.setAlpha(peer!=null?1f:.45f);add(f,clip,8);add(body,f,12);
         if(!pending.isEmpty())add(body,button("Resume pending transfer",true,this::showActive),12);
     }
     private void addProgress(){
@@ -231,7 +261,7 @@ public class MainActivity extends Activity {
         layout("active","Transfer","");
         activeHeadline=heading("Sending files",35);add(body,activeHeadline,4);
         LinearLayout connection=horizontal();connection.setPadding(dp(2),dp(9),dp(2),dp(6));icon("device",TEXT,40,connection);
-        LinearLayout meta=new LinearLayout(this);meta.setOrientation(1);LinearLayout.LayoutParams m=new LinearLayout.LayoutParams(0,-2,1);m.leftMargin=dp(14);connection.addView(meta,m);meta.addView(text(peer==null?"Receiver":"Device "+peer.host,17,TEXT,true));secureLabel=text("Pairing ready",14,MUTED,false);meta.addView(secureLabel);add(body,connection,12);
+        LinearLayout meta=new LinearLayout(this);meta.setOrientation(1);LinearLayout.LayoutParams m=new LinearLayout.LayoutParams(0,-2,1);m.leftMargin=dp(14);connection.addView(meta,m);meta.addView(text(peer==null?"Receiver":extraPeers.isEmpty()?"Device "+peer.host:(1+extraPeers.size())+" selected receivers",17,TEXT,true));secureLabel=text("Pairing ready",14,MUTED,false);meta.addView(secureLabel);add(body,connection,12);
         activePercent=heading("0%",82);activePercent.setSingleLine();activePercent.setAutoSizeTextTypeUniformWithConfiguration(46,82,2,android.util.TypedValue.COMPLEX_UNIT_SP);body.addView(activePercent,new LinearLayout.LayoutParams(-1,dp(106)));
         activeTrack=new NearGraphic(this,"track",MINT);body.addView(activeTrack,new LinearLayout.LayoutParams(-1,dp(15)));
         LinearLayout stats=horizontal();stats.setGravity(Gravity.CENTER_VERTICAL);
@@ -280,12 +310,17 @@ public class MainActivity extends Activity {
         if(activeSend){error("Cancel the current transfer first.");return;}
         try{
             Pairing p=Pairing.parse(code.trim());
+            if(addingPeer&&peer!=null){if(extraPeers.size()>=7)throw new IllegalArgumentException("Too many receivers");
+                for(Pairing existing:allPeers())if(existing.fingerprint.equals(p.fingerprint)){error("This receiver is already selected.");return;}
+                extraPeers.add(p);addingPeer=false;satisfiedPeers.clear();showSend();return;}
             if(peer!=null&&!peer.encode().equals(p.encode())&&!pending.isEmpty()){
-                new AlertDialog.Builder(this).setTitle("Change receiver?").setMessage("The selected receiver must approve the exact saved files again. Make sure you recognize the device. Your outgoing files are kept.").setPositiveButton("Change",(d,w)->{peer=p;showSend();}).setNegativeButton("Cancel",null).show();return;
+                new AlertDialog.Builder(this).setTitle("Change receiver?").setMessage("The selected receiver must approve the exact saved files again. Make sure you recognize the device. Your outgoing files are kept.").setPositiveButton("Change",(d,w)->{clearRecipients();peer=p;showSend();}).setNegativeButton("Cancel",null).show();return;
             }
-            peer=p;showSend();
+            clearRecipients();peer=p;showSend();
         }catch(Exception e){error("This does not look like a valid NearDrop pairing code.");}
     }
+    private List<Pairing> allPeers(){ArrayList<Pairing> list=new ArrayList<>();if(peer!=null)list.add(peer);list.addAll(extraPeers);return list;}
+    private boolean isTrusted(Discovery.Nearby device){try{return trustedStore!=null&&trustedStore.matches(device);}catch(Exception e){return false;}}
     private String deviceName(){String n=android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL;return n.length()>60?n.substring(0,60):n;}
     private synchronized void closeAdvertiser(){Discovery.Advertiser a=advertiser;advertiser=null;if(a!=null)try{a.close();}catch(Exception ignored){}WifiManager.MulticastLock l=receiverDiscoveryLock;receiverDiscoveryLock=null;if(l!=null&&l.isHeld())try{l.release();}catch(Exception ignored){}}
     private WifiManager.MulticastLock multicastLock(String label){try{WifiManager wifi=(WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);if(wifi!=null){WifiManager.MulticastLock l=wifi.createMulticastLock(label);l.setReferenceCounted(false);l.acquire();return l;}}catch(Exception ignored){}return null;}
@@ -302,14 +337,18 @@ public class MainActivity extends Activity {
         });
     }
     private void enterVerification(Discovery.Nearby device){
+        if(isTrusted(device)){
+            new AlertDialog.Builder(this).setTitle("Reconnect to "+device.name).setMessage("Saved secure identity matches. The receiver must still approve your fresh pairing request.").setPositiveButton("Request connection",(d,w)->connectNearby(device,null)).setNegativeButton("Cancel",null).show();return;
+        }
         EditText code=new EditText(this);code.setHint("XXXX-XXXX-XXXX");code.setSingleLine(true);code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(20)});
         new AlertDialog.Builder(this).setTitle("Verify "+device.name).setMessage("Type the verification code displayed on the receiver itself. This checks the device's secure identity.").setView(code).setPositiveButton("Connect",(d,w)->connectNearby(device,code.getText().toString())).setNegativeButton("Cancel",null).show();
     }
     private void connectNearby(Discovery.Nearby device,String typed){
-        final String verification=typed.replace("•","").replace("-","").replace(" ","").trim();if(!verification.matches("(?i)[0-9a-f]{12}")){error("Enter the 12 hexadecimal characters shown on the receiver.");return;}
+        final String verification=typed==null?null:typed.replace("•","").replace("-","").replace(" ","").trim();if(verification!=null&&!verification.matches("(?i)[0-9a-f]{12}")){error("Enter the 12 hexadecimal characters shown on the receiver.");return;}
         String requestCode=Discovery.newRequestCode();final AtomicBoolean aborted=new AtomicBoolean(false);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Confirm on receiver").setMessage("Your request code: "+requestCode+"\nCheck that the receiver displays the same request code, then accept there.").setNegativeButton("Cancel",(d,w)->aborted.set(true)).create();dialog.setOnCancelListener(d->aborted.set(true));dialog.show();
-        discoveryWork.submit(()->{try{Pairing result=Discovery.connect(device,verification,deviceName(),requestCode,aborted);ui(()->{dialog.dismiss();if(!aborted.get())applyPair(result.encode());});}catch(Exception e){ui(()->{dialog.dismiss();if(!aborted.get())error("Could not pair nearby. Check the receiver code or scan its QR.");});}});
+        discoveryWork.submit(()->{try{if(verification==null){Pairing result=Discovery.connectTrusted(device,trustedStore,deviceName(),requestCode,aborted);ui(()->{dialog.dismiss();if(!aborted.get())applyPair(result.encode());});return;} Discovery.VerifiedConnection result=Discovery.connectVerified(device,verification,deviceName(),requestCode,aborted);
+            ui(()->{dialog.dismiss();if(!aborted.get()){applyPair(result.pairing.encode());if(verification!=null&&trustedStore!=null)new AlertDialog.Builder(this).setTitle("Remember "+result.name+"?").setMessage("Store this verified discovery identity for faster future pairing. Transfers always require recipient approval.").setPositiveButton("Remember",(d,w)->{try{trustedStore.rememberVerified(result);Toast.makeText(this,"Device remembered",Toast.LENGTH_SHORT).show();}catch(Exception e){error("Could not save device identity.");}}).setNegativeButton("Not now",null).show();}});}catch(Exception e){ui(()->{dialog.dismiss();if(!aborted.get())error("Could not pair nearby. Check the receiver code or scan its QR.");});}});
     }
     private boolean askPairConsent(String senderName,String senderHost,String requestCode){return promptConsent("Nearby pairing request",Collections.singletonList(senderName+" • "+senderHost),"Check this request code against the sender screen: "+requestCode+". Only accept if it matches.");}
     private void pasteCode(){
@@ -322,6 +361,11 @@ public class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Files already waiting").setMessage("Retry them, or discard the batch and select new files.").setPositiveButton("Retry",(d,w)->retry()).setNeutralButton("New files",(d,w)->{discardPending();openPicker();}).setNegativeButton("Cancel",null).show();
         }else openPicker();
     }
+    private void pickFolder(){
+        if(peer==null||activeSend||receivingWanted)return;
+        Runnable choose=()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),FOLDER_PICK);
+        if(!pending.isEmpty())new AlertDialog.Builder(this).setTitle("Files already waiting").setMessage("Discard the pending transfer before choosing a folder?").setPositiveButton("Discard and choose",(d,w)->{discardPending();if(pending.isEmpty())choose.run();}).setNegativeButton("Keep",null).show();else choose.run();
+    }
     private void openPicker(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,PICK);}
     @Override protected void onActivityResult(int r,int result,Intent data){
         super.onActivityResult(r,result,data);if(result!=RESULT_OK||data==null)return;
@@ -329,6 +373,19 @@ public class MainActivity extends Activity {
             ArrayList<Uri> uris=new ArrayList<>();ClipData clip=data.getClipData();
             if(clip!=null){for(int i=0;i<clip.getItemCount();i++)uris.add(clip.getItemAt(i).getUri());}else if(data.getData()!=null)uris.add(data.getData());
             if(!uris.isEmpty()) stageAndSend(uris,true);
+        }else if(r==FOLDER_PICK&&data.getData()!=null){
+            stageFolder(data.getData());
+        }else if(r==PREFERRED_FOLDER&&data.getData()!=null){
+            try{Uri folder=data.getData();int flags=data.getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);if((flags&Intent.FLAG_GRANT_WRITE_URI_PERMISSION)==0)throw new IOException("Folder is read-only");
+                getContentResolver().takePersistableUriPermission(folder,flags);String old=prefs().getString("exportFolder",null);prefs().edit().putString("exportFolder",folder.toString()).apply();
+                if(old!=null&&!old.equals(folder.toString()))try{for(UriPermission permission:getContentResolver().getPersistedUriPermissions())if(permission.getUri().equals(Uri.parse(old)))getContentResolver().releasePersistableUriPermission(permission.getUri(),(permission.isReadPermission()?Intent.FLAG_GRANT_READ_URI_PERMISSION:0)|(permission.isWritePermission()?Intent.FLAG_GRANT_WRITE_URI_PERMISSION:0));}catch(Exception ignored){}
+                Toast.makeText(this,"Preferred save folder selected",Toast.LENGTH_SHORT).show();if(screen.equals("settings"))showSettings();else if(screen.equals("files"))showRecent();
+            }catch(Exception e){error("Could not keep folder access. Save a copy using the system picker instead.");}
+        }else if(r==VERIFY_APK&&data.getData()!=null&&updateRelease!=null){
+            final UpdateManager.Release release=updateRelease;final Uri source=data.getData();saving.submit(()->{try(InputStream in=getContentResolver().openInputStream(source)){
+                if(in==null)throw new IOException("File unavailable");boolean matches=UpdateManager.verifyDownloaded(in,release);
+                ui(()->new AlertDialog.Builder(this).setTitle(matches?"Download verified":"Download does not match").setMessage(matches?"The selected APK matches the published SHA-256 digest. Install it manually only if you trust the publisher.":"Do not install this file. It does not match the published release.").setPositiveButton("Done",null).show());
+            }catch(Exception e){ui(()->error("Could not verify the selected file: "+safe(e)));}});
         }else if(r==SAVE&&data.getData()!=null&&export!=null){
             File src=export;Uri target=data.getData();export=null;saving.submit(()->{
                 try(InputStream in=new FileInputStream(src);OutputStream out=getContentResolver().openOutputStream(target,"w")){
@@ -369,39 +426,106 @@ public class MainActivity extends Activity {
         ArrayList<Staged> old=new ArrayList<>(pending);pending.clear();if(!persistState()){pending.addAll(old);status("Could not remove saved transfer state.");return;}for(Staged item:old){item.file.delete();batch.remove(item);}
     }
     private String safeDisplayName(String original,Set<String> used){
-        StringBuilder sanitized=new StringBuilder();String src=original==null?"file":original.trim();for(int k=0;k<src.length();k++){char c=src.charAt(k);sanitized.append(c<32||c==127||c==0x202e||c==0x202d||c==92||c=='/'||c==':'||c=='*'||c=='?'||c==34||c=='<'||c=='>'||c=='|'?'_':c);}
+        StringBuilder sanitized=new StringBuilder();String src=original==null?"file":original.trim();
+        src.codePoints().forEach(c->{boolean bad=c<32||c==127||Character.getType(c)==Character.FORMAT||Character.getType(c)==Character.SURROGATE||c==92||c=='/'||c==':'||c=='*'||c=='?'||c==34||c=='<'||c=='>'||c=='|';if(sanitized.length()+Character.charCount(c)<=145){if(bad)sanitized.append('_');else sanitized.appendCodePoint(c);}});
         String n=sanitized.toString();while(n.endsWith(".")||n.endsWith(" "))n=n.substring(0,n.length()-1);
-        if(n.isEmpty()||n.startsWith(".")||n.split("\\.",2)[0].trim().toUpperCase(Locale.ROOT).matches("CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]"))n="file_"+n;
-        if(n.length()>150)n=n.substring(0,150);
-        String base=n;int k=2;while(!used.add(n.toLowerCase(Locale.ROOT)))n=base+" ("+(k++)+")";return n;
+        if(n.isEmpty()||n.startsWith(".")||n.split("\\.",2)[0].trim().toUpperCase(Locale.ROOT).matches("CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]"))n="file_"+n;
+        String base=n,ext="";int dot=n.lastIndexOf('.');if(dot>0&&n.length()-dot<16){base=n.substring(0,dot);ext=n.substring(dot);}int k=2;while(!used.add(n.toLowerCase(Locale.ROOT)))n=base+" ("+(k++)+")"+ext;return n;
+    }
+    private static final class SourceItem {final Uri uri;final String name;final long size;SourceItem(Uri u,String n,long z){uri=u;name=n;size=z;}}
+    private void stageFolder(Uri tree){
+        if(peer==null||activeSend||receivingWanted||!pending.isEmpty())return;
+        beginStaging("Reading selected folder…");
+        sending.submit(()->{try{
+            List<SourceItem> source=new ArrayList<>();
+            String id=DocumentsContract.getTreeDocumentId(tree);Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,id);
+            String root=safeDisplayName(documentName(doc),new HashSet<>());
+            collectFolder(tree,id,root,0,new HashSet<>(),source);
+            if(source.isEmpty())throw new IOException("Folder contains no regular files. Empty directories are not transferred.");
+            long known=0;for(SourceItem x:source)if(x.size>0){if(x.size>MAX_FILE)throw new IOException("File too large");known=Math.addExact(known,x.size);}
+            if(known>staging().getUsableSpace())throw new IOException("Not enough local storage to stage this folder.");
+            stageItems(source,true);
+        }catch(Exception e){status("Folder not sent: "+safe(e)+(pending.isEmpty()?"":" • partial files saved for review"));}finally{sendEnded();}});
+    }
+    private String documentName(Uri doc)throws IOException{
+        try(Cursor c=getContentResolver().query(doc,new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&c.getString(0)!=null)return c.getString(0);}throw new IOException("Cannot identify selected folder");
+    }
+    private void collectFolder(Uri tree,String id,String prefix,int depth,Set<String> visited,List<SourceItem> files)throws IOException{
+        if(depth>10||prefix.length()>400||!visited.add(id)||visited.size()>2000)throw new IOException("Folder is too deeply nested, large or cyclic.");
+        if(cancel.get())throw new InterruptedIOException("Cancelled");
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,id);
+        String[] columns={DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE,DocumentsContract.Document.COLUMN_SIZE};
+        Set<String> used=new HashSet<>();
+        try(Cursor c=getContentResolver().query(children,columns,null,null,null)){
+            if(c==null)throw new IOException("Cannot read selected folder");
+            while(c.moveToNext()){
+                if(cancel.get())throw new InterruptedIOException("Cancelled");
+                String child=c.getString(0),name=safeDisplayName(c.getString(1),used),mime=c.getString(2);long size=c.isNull(3)?-1:c.getLong(3);
+                if(child==null||child.isEmpty())throw new IOException("Folder returned an invalid document");
+                String path=prefix+"/"+name;if(path.length()>400)throw new IOException("File path too long.");
+                if(DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)){collectFolder(tree,child,path,depth+1,visited,files);}
+                else {if(!visited.add(child)||visited.size()>2000||files.size()>=MAX_BATCH)throw new IOException("Select a folder containing no more than "+MAX_BATCH+" unique files.");files.add(new SourceItem(DocumentsContract.buildDocumentUriUsingTree(tree,child),path,size));}
+            }
+        }
+    }
+    private void beginStaging(String message){
+        synchronized(this){batch.clear();}satisfiedPeers.clear();skippedReceivers.clear();activeSend=true;stagingNow=true;paused=false;discardAfterCancel=false;securePeer=false;speed=0;cancel.set(false);started=SystemClock.elapsedRealtime();transferStatus=message;showActive();beginSession("Preparing local files • tap to monitor");
     }
     private void stageAndSend(List<Uri> source,boolean autoSend){
         if(activeSend||receivingWanted||!pending.isEmpty()||source.isEmpty())return;
-        synchronized(this){batch.clear();}activeSend=true;stagingNow=true;paused=false;discardAfterCancel=false;securePeer=false;speed=0;cancel.set(false);started=SystemClock.elapsedRealtime();transferStatus="Preparing selected files…";showActive();beginSession("Preparing local files • tap to monitor");
-        sending.submit(()->{Set<String> used=new HashSet<>();try{
-            int count=0;for(Uri uri:source){if(count++>=MAX_BATCH)break;if(cancel.get())throw new InterruptedIOException("Cancelled");if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Only Android content files can be shared");
-                String name=safeDisplayName(displayName(uri),used);File f=File.createTempFile("payload-",".bin",staging());long total=size(uri),done=0,last=0;boolean ok=false;
-                try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(f)){if(in==null)throw new IOException("File unavailable");byte[] b=new byte[256*1024];for(int n;(n=in.read(b))>=0;){if(cancel.get())throw new InterruptedIOException("Cancelled");if(n==0)continue;if(done>MAX_FILE-n)throw new IOException("File too large");out.write(b,0,n);done+=n;if(SystemClock.elapsedRealtime()-last>200){status("Preparing "+name+" • "+bytes(done)+(total>=0?" of "+bytes(total):""));last=SystemClock.elapsedRealtime();}}out.getFD().sync();ok=true;}finally{if(!ok)f.delete();}
-                Staged item=new Staged(f,name);synchronized(this){pending.add(item);batch.add(item);if(!persistState()){pending.remove(item);batch.remove(item);f.delete();throw new IOException("Could not save outgoing checkpoint");}}ui(()->refreshActive());
-            }
-            stagingNow=false;if(autoSend&&peer!=null&&!cancel.get()){ui(()->{if(screen.equals("active"))showActive();});sendPending();}else{paused=true;status("Files prepared • pair and resume when ready");}
-        }catch(Exception e){status(safe(e));}finally{sendEnded();}});
+        beginStaging("Preparing selected files…");
+        sending.submit(()->{try{
+            if(source.size()>MAX_BATCH)throw new IOException("Select no more than "+MAX_BATCH+" files");
+            Set<String> used=new HashSet<>();List<SourceItem> items=new ArrayList<>();
+            for(Uri uri:source){if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("Only Android content files can be shared");items.add(new SourceItem(uri,safeDisplayName(displayName(uri),used),size(uri)));}
+            stageItems(items,autoSend);
+        }catch(Exception e){status(safe(e)+(pending.isEmpty()?"":" • partial files saved for review"));}finally{sendEnded();}});
+    }
+    private void stageItems(List<SourceItem> source,boolean autoSend)throws Exception{
+        for(SourceItem item:source){
+            if(cancel.get())throw new InterruptedIOException("Cancelled");String name=item.name;
+            File f=File.createTempFile("payload-",".bin",staging());long total=item.size,done=0,last=0;boolean ok=false;
+            try(InputStream in=getContentResolver().openInputStream(item.uri);FileOutputStream out=new FileOutputStream(f)){
+                if(in==null)throw new IOException("File unavailable");if(total>MAX_FILE||total>staging().getUsableSpace())throw new IOException("File too large or not enough local storage");
+                byte[] b=new byte[256*1024];for(int n;(n=in.read(b))>=0;){if(cancel.get())throw new InterruptedIOException("Cancelled");if(n==0)continue;if(done>MAX_FILE-n)throw new IOException("File too large");out.write(b,0,n);done+=n;if(SystemClock.elapsedRealtime()-last>200){status("Preparing "+name+" • "+bytes(done)+(total>=0?" of "+bytes(total):""));last=SystemClock.elapsedRealtime();}}
+                if(total>=0&&done!=total)throw new IOException("File changed while staging");out.getFD().sync();ok=true;
+            }finally{if(!ok)f.delete();}
+            addStaged(f,name);
+        }
+        finishStage(autoSend);
+    }
+    private void addStaged(File f,String name)throws IOException{
+        Staged item=new Staged(f,name);synchronized(this){pending.add(item);batch.add(item);if(!persistState()){pending.remove(item);batch.remove(item);f.delete();throw new IOException("Could not save outgoing checkpoint");}}ui(()->refreshActive());
+    }
+    private void finishStage(boolean autoSend)throws Exception{
+        stagingNow=false;if(autoSend&&peer!=null&&!cancel.get()){ui(()->{if(screen.equals("active"))showActive();});sendPending();}else{paused=true;status("Files prepared • pair and resume when ready");}
     }
     private void retry(){if(activeSend||receivingWanted||pending.isEmpty())return;if(peer==null){showSend();return;}activeSend=true;stagingNow=false;paused=false;discardAfterCancel=false;securePeer=false;speed=0;cancel.set(false);transferStatus="Resuming verified files…";showActive();beginSession("Sending files • tap to monitor");sending.submit(()->{try{sendPending();}catch(Exception e){status(safe(e));}finally{sendEnded();}});}
     private void sendPending()throws Exception{
         ArrayList<Staged> snapshot;synchronized(this){snapshot=new ArrayList<>(pending);}
         if(snapshot.isEmpty())return;if(cancel.get())throw new InterruptedIOException("Transfer paused. Resume to retry.");
         ArrayList<TransferEngine.SendFile> files=new ArrayList<>();Map<String,Staged> byName=new HashMap<>();for(Staged x:snapshot){files.add(new TransferEngine.SendFile(x.file,x.name));byName.put(x.name,x);}
-        started=SystemClock.elapsedRealtime();speed=0;securePeer=false;speedName="";
-        TransferEngine.Listener outgoing=new TransferEngine.Listener(){
-            public boolean accept(String n,long b){return false;}
-            public void progress(String n,long done,long total){Staged e=byName.get(n);if(e!=null){e.done=done;updateProgress(n,done,total);}}
-            public void completed(String n,File file){Staged item=byName.get(n);if(item==null)return;synchronized(MainActivity.this){if(!pending.remove(item))return;item.completed=true;item.done=item.length;sentThisSession.add(item);History h=new History(n,item.length,System.currentTimeMillis());sentHistory.add(0,h);if(sentHistory.size()>1000)sentHistory.remove(sentHistory.size()-1);
-                if(persistState())item.file.delete();else{pending.add(item);item.completed=false;sentHistory.remove(h);transferStatus="Sent, but could not save receipt. Keep files to safely retry.";cancel.set(true);ui(()->refreshActive());return;}}
-                status("Sent "+n);ui(()->refreshActive());}
-            public void status(String m){if(m.startsWith("Waiting for receiver")||m.startsWith("Sending")||m.startsWith("Resuming"))securePeer=true;MainActivity.this.status(m);}
-        };
-        if(files.size()==1){TransferEngine.SendFile one=files.get(0);TransferEngine.send(peer,one.file,one.name,outgoing,cancel);}else TransferEngine.sendBatch(peer,files,outgoing,cancel,experimental?2:1);
+        final List<Pairing> receivers=allPeers();if(receivers.isEmpty())throw new IOException("Pair with a receiver first.");
+        for(int r=0;r<receivers.size();r++){Pairing target=receivers.get(r);if(satisfiedPeers.contains(target.fingerprint))continue;if(cancel.get())throw new InterruptedIOException("Transfer paused.");
+            final int receiverNo=r+1;final Set<String> ack=Collections.synchronizedSet(new HashSet<>());
+            for(Staged x:snapshot)x.done=0;
+            started=SystemClock.elapsedRealtime();speed=0;securePeer=false;speedName="";
+            TransferEngine.Listener outgoing=new TransferEngine.Listener(){
+                public boolean accept(String n,long b){return false;}
+                public void progress(String n,long done,long total){Staged e=byName.get(n);if(e!=null){e.done=done;updateProgress(n,done,total);}}
+                public void completed(String n,File file){ack.add(n);Staged e=byName.get(n);if(e!=null)e.done=e.length;ui(()->refreshActive());}
+                public void skipped(String n,long bytes){ack.add(n);synchronized(MainActivity.this){skippedReceivers.put(n,skippedReceivers.getOrDefault(n,0)+1);}MainActivity.this.status("Receiver skipped existing file "+n);Staged e=byName.get(n);if(e!=null)e.done=e.length;ui(()->refreshActive());}
+                public void status(String m){if(m.startsWith("Waiting for receiver")||m.startsWith("Sending")||m.startsWith("Resuming"))securePeer=true;MainActivity.this.status((receivers.size()>1?"Receiver "+receiverNo+"/"+receivers.size()+" • ":"")+m);}
+            };
+            TransferEngine.sendAdaptiveBatch(target,files,outgoing,cancel,experimental?3:1);
+            if(ack.size()!=files.size())throw new IOException("Incomplete transfer to "+target.host+". Files retained for retry.");
+            satisfiedPeers.add(target.fingerprint);
+        }
+        synchronized(this){ArrayList<History> added=new ArrayList<>();for(Staged item:snapshot){pending.remove(item);item.completed=true;item.done=item.length;History h=new History(item.name+(skippedReceivers.getOrDefault(item.name,0)>0?" • skipped by "+skippedReceivers.get(item.name)+" receiver(s)":""),item.length,System.currentTimeMillis());sentHistory.add(0,h);added.add(h);}
+            if(!persistState()){pending.addAll(snapshot);sentHistory.removeAll(added);for(Staged item:snapshot)item.completed=false;throw new IOException("Transferred, but receipt could not be saved. Files kept.");}
+            for(Staged item:snapshot){sentThisSession.add(item);item.file.delete();}while(sentHistory.size()>1000)sentHistory.remove(sentHistory.size()-1);persistState();
+        }
+        status("Batch processed by "+receivers.size()+" receiver"+(receivers.size()==1?"":"s")+(skippedReceivers.isEmpty()?"":" • some existing files skipped"));satisfiedPeers.clear();skippedReceivers.clear();ui(()->refreshActive());
     }
     private void sendEnded(){activeSend=false;stagingNow=false;securePeer=false;speed=0;if(discardAfterCancel){discardPending();discardAfterCancel=false;transferStatus="Transfer cancelled";}else if(!pending.isEmpty()){paused=true;if(transferStatus.equals("Ready"))transferStatus="Transfer saved • re-pair if needed";}if(destroyed)return;ui(()->{stopServiceIfIdle();if(screen.equals("active"))showActive();else if(screen.equals("send"))showSend();});}
     private void status(String s){transferStatus=s;ui(()->{if(statusText!=null)statusText.setText(s);refreshActive();});}
@@ -440,12 +564,13 @@ public class MainActivity extends Activity {
                 TransferEngine.Receiver r=TransferEngine.listen(ip,receiveDir(),new TransferEngine.Listener(){
                     public boolean accept(String n,long b){return askConsent(n,b);}
                     public boolean acceptBatch(List<TransferEngine.Offer> offers){return askBatchConsent(offers);}
+                    public TransferEngine.DuplicatePolicy duplicate(TransferEngine.Offer offer,File existing){return chooseDuplicate(offer,existing);}
                     public void progress(String n,long d,long t){updateProgress(n,d,t);}
                     public void completed(String n,File f){ui(()->{recent.add(f);status("Received "+n);Toast.makeText(MainActivity.this,"Received "+n,Toast.LENGTH_LONG).show();});}
                     public void status(String m){MainActivity.this.status(m);if(m.startsWith("Pairing expired"))ui(()->{stopReceive();error("Pairing expired. Start Receive again.");});}
                 });
                 if(!receivingWanted||destroyed){r.close();return;}receiver=r;
-                try{receiverDiscoveryLock=multicastLock("NearDrop:ReceiveDiscovery");advertiser=Discovery.advertise(r.pairing(),deviceName(),(n,h,c)->askPairConsent(n,h,c));}catch(Exception ignored){closeAdvertiser();}
+                try{receiverDiscoveryLock=multicastLock("NearDrop:ReceiveDiscovery");advertiser=Discovery.advertise(r.pairing(),deviceName(),(n,h,c)->askPairConsent(n,h,c),privateIdentityDir());}catch(Exception ignored){closeAdvertiser();}
                 if(!receivingWanted||destroyed){closeAdvertiser();r.close();return;}
                 ui(()->{if(receivingWanted)showReceive(r.pairing());});
             }catch(Exception e){receivingWanted=false;ui(()->{stopServiceIfIdle();status("Could not start receiver");error(safe(e));});}
@@ -495,20 +620,135 @@ public class MainActivity extends Activity {
         if(sent.isEmpty())add(body,text("No sent files yet.",14,MUTED,false),6);else for(History item:sent){LinearLayout c=card();add(c,text(item.name,16,TEXT,true),0);add(c,text(bytes(item.bytes)+" • Completed • "+android.text.format.DateFormat.getDateFormat(this).format(new Date(item.when)),13,accentText(),false),4);add(body,c,8);}
         add(body,text("Received files",19,TEXT,true),18);
         add(body,text("Save a copy to your preferred folder.",14,MUTED,false),5);
-        File[] files=receiveDir().listFiles(File::isFile);if(files==null||files.length==0){add(body,text("No received files yet.",17,MUTED,false),0);return;}
+        File[] files=receivedFiles();if(files.length==0){add(body,text("No received files yet.",17,MUTED,false),0);return;}
         Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());for(File f:files){if(!f.isFile()||f.getName().startsWith("."))continue;
-            LinearLayout c=card();add(c,text(f.getName(),18,TEXT,true),0);add(c,text(bytes(f.length()),14,MUTED,false),5);
+            LinearLayout c=card();add(c,text(relativeReceived(f),18,TEXT,true),0);add(c,text(bytes(f.length()),14,MUTED,false),5);
             add(c,button("Save a copy",true,()->{export=f;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/octet-stream");i.putExtra(Intent.EXTRA_TITLE,f.getName());startActivityForResult(i,SAVE);}),12);
+            if(prefs().contains("exportFolder"))add(c,button("Save to preferred folder",false,()->exportPreferred(f)),8);
+            if(ClipboardShare.isClipboardFile(f.getName()))add(c,button("Preview & copy shared text",false,()->previewClipboard(f)),8);else if(f.getName().toLowerCase(Locale.ROOT).matches(".*\\.(jpe?g|png|gif|webp|txt|md)$"))add(c,button("Preview",false,()->previewFile(f)),8);
             add(c,button("Open file",false,()->openReceived(f,false)),8);add(c,button("Share file",false,()->openReceived(f,true)),8);
             add(c,button("Delete local copy",false,()->new AlertDialog.Builder(this).setTitle("Delete this received file?").setPositiveButton("Delete",(d,w)->{if(f.delete())showRecent();else error("Could not delete file.");}).setNegativeButton("Cancel",null).show()),8);add(body,c,10);
         }
+    }
+    private void openCast(){
+        if(activeSend||receivingWanted){error("Finish the file transfer before opening Cast.");return;}
+        startActivity(new Intent(this,CastActivity.class));
+    }
+    private void showTrustedDevices(){
+        layout("trusted","Trusted devices","Verified identities speed up pairing. Every transfer still requires fresh approval.");
+        try{if(trustedStore==null){add(body,text("Trusted device storage is unavailable.",15,RED,false),0);return;}
+            List<TrustedDevices.Entry> devices=trustedStore.list();
+            if(devices.isEmpty())add(body,text("No saved devices. Verify a nearby receiver and choose Remember to add it.",15,MUTED,false),0);
+            for(TrustedDevices.Entry e:devices){LinearLayout c=card();add(c,text(e.name,19,TEXT,true),0);add(c,text("Verified • "+e.fingerprint.substring(0,12).toUpperCase(Locale.ROOT),14,MUTED,false),4);
+                add(c,button("Forget device",false,()->new AlertDialog.Builder(this).setTitle("Forget "+e.name+"?").setMessage("Next time you connect, verify the receiver on-screen again.").setPositiveButton("Forget",(d,w)->{try{trustedStore.forget(e.fingerprint);showTrustedDevices();}catch(Exception ex){error("Could not forget device.");}}).setNegativeButton("Cancel",null).show()),10);add(body,c,8);}
+        }catch(Exception e){error("Could not load saved devices.");}
+    }
+    private void checkNetwork(){
+        layout("diagnostics","Connection check","Inspect your local network and storage without contacting the internet.");
+        TextView report=text("Checking…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
+        add(body,button("Wi-Fi and hotspot settings",false,this::networkHelp),14);
+        Pairing target=peer;ArrayList<InetAddress> ips=localAddresses();InetAddress selected=ips.isEmpty()?null:ips.get(0);long required=0;for(Staged item:pending)required+=item.length;
+        final long bytes=required;discoveryWork.submit(()->{
+            String result=NetworkDiagnostics.inspect(receiveDir(),selected,bytes).summary();
+            if(target!=null)result+="\n\n"+NetworkDiagnostics.probe(target);
+            else result+="\n\nPair with a receiver to test the secure connection.";
+            final String info=result;ui(()->{if(screen.equals("diagnostics"))report.setText(info);});
+        });
+    }
+    private void checkUpdates(){
+        layout("updates","Check for updates","NearDrop contacts GitHub only during this requested check. No automatic installation.");
+        TextView report=text("Checking published releases…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
+        discoveryWork.submit(()->{try{
+            UpdateManager.Release release=UpdateManager.check("0.4.0","universal.apk");updateRelease=release;
+            ui(()->{if(!screen.equals("updates"))return;report.setText(release.isNewer?"New version "+release.version+(release.prerelease?" (test release)":"")+"\n\nSHA-256: "+release.sha256:"NearDrop is up to date with the latest release available.");
+                if(release.isNewer)add(c,button("Open release download",true,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(release.downloadUrl.toString())));}catch(Exception e){error("No browser can open the download.");}}),12);if(release.isNewer)add(c,button("Verify downloaded APK",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,VERIFY_APK);}),8);});
+        }catch(Exception e){ui(()->{if(screen.equals("updates"))report.setText("Update check unavailable. Internet access is optional for NearDrop.\n"+safe(e));});}});
+    }
+    private void clipboardDialog(String suggested){
+        if(activeSend||receivingWanted){error("Finish the active session before sharing text.");return;}
+        if(!pending.isEmpty()){error("Finish or discard the saved transfer before sharing text.");return;}
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);panel.setPadding(dp(20),dp(10),dp(20),dp(10));
+        add(panel,text("Paste or type text manually. Only the text you confirm is sent; NearDrop never reads your clipboard in the background.",15,MUTED,false),0);
+        EditText entry=new EditText(this);entry.setMinLines(4);entry.setMaxLines(8);entry.setGravity(Gravity.TOP);entry.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);entry.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(64*1024)});if(suggested!=null)entry.setText(suggested);else entry.setHint("Paste text or a link");
+        add(panel,entry,8);add(panel,button("Paste from clipboard",false,()->{
+            android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);ClipData data=clipboard.getPrimaryClip();
+            if(data==null||data.getItemCount()==0||data.getItemAt(0).getText()==null){Toast.makeText(this,"No plain text on clipboard",Toast.LENGTH_SHORT).show();return;}entry.setText(data.getItemAt(0).getText());
+        }),8);
+        AlertDialog dlg=new AlertDialog.Builder(this).setTitle("Share text or link").setView(panel).setPositiveButton(peer==null?"Prepare text":"Send text",null).setNegativeButton("Cancel",null).create();dlg.setOnShowListener(d->dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=entry.getText().toString();if(value.trim().isEmpty()||value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>64*1024){entry.setError("Enter between 1 and 65,536 UTF-8 bytes");return;}dlg.dismiss();stageClipboard(value);}));dlg.show();
+    }
+    private void stageClipboard(String value){
+        beginStaging("Preparing shared text…");sending.submit(()->{File prepared=null,staged=null;try{
+            File dir=new File(getCacheDir(),"clipboard-stage");prepared=ClipboardShare.stage(dir,value);
+            String name=prepared.getName();staged=File.createTempFile("payload-",".bin",staging());
+            try(InputStream in=new FileInputStream(prepared);FileOutputStream out=new FileOutputStream(staged)){byte[] buf=new byte[8192];for(int n;(n=in.read(buf))!=-1;)out.write(buf,0,n);out.getFD().sync();}
+            addStaged(staged,name);staged=null;finishStage(peer!=null);
+        }catch(Exception e){status("Text not sent: "+safe(e));}finally{if(prepared!=null)prepared.delete();if(staged!=null)staged.delete();sendEnded();}});
+    }
+    private void previewClipboard(File file){
+        try{String shared=ClipboardShare.read(file);ScrollView scroll=new ScrollView(this);TextView preview=text(shared,16,TEXT,false);preview.setPadding(dp(20),dp(10),dp(20),dp(10));preview.setTextIsSelectable(true);scroll.addView(preview);
+            new AlertDialog.Builder(this).setTitle("Shared text • review before copying").setView(scroll).setPositiveButton("Copy text",(d,w)->{
+                ClipData clip=ClipData.newPlainText("NearDrop shared text",shared);if(Build.VERSION.SDK_INT>=33){PersistableBundle extras=new PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);}((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);Toast.makeText(this,"Text copied",Toast.LENGTH_SHORT).show();
+            }).setNegativeButton("Close",null).show();
+        }catch(Exception e){error("Cannot preview this shared text: "+safe(e));}
+    }
+    private TransferEngine.DuplicatePolicy chooseDuplicate(TransferEngine.Offer offer,File existing){
+        if(!receivingWanted||destroyed)return TransferEngine.DuplicatePolicy.SKIP;
+        CountDownLatch latch=new CountDownLatch(1);AtomicReference<TransferEngine.DuplicatePolicy> choice=new AtomicReference<>(TransferEngine.DuplicatePolicy.SKIP);
+        synchronized(this){if(approval!=null)return TransferEngine.DuplicatePolicy.RENAME;approval=latch;}
+        AtomicReference<AlertDialog> owned=new AtomicReference<>();
+        ui(()->{if(!receivingWanted||destroyed||approval!=latch){latch.countDown();return;}
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("File already exists")
+                .setMessage(offer.name+"\nExisting: "+bytes(existing.length())+" • Incoming: "+bytes(offer.bytes)+"\nKeep both, skip the incoming file, or replace the existing local copy?")
+                .setPositiveButton("Keep both",(d,w)->{choice.set(TransferEngine.DuplicatePolicy.RENAME);latch.countDown();})
+                .setNeutralButton("Skip",(d,w)->latch.countDown())
+                .setNegativeButton("Replace",(d,w)->{choice.set(TransferEngine.DuplicatePolicy.REPLACE);latch.countDown();})
+                .setOnCancelListener(d->latch.countDown()).create();owned.set(dialog);approvalDialog=dialog;dialog.show();
+        });try{latch.await(60,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
+        synchronized(this){if(approval==latch)approval=null;}ui(()->{AlertDialog dialog=owned.get();if(dialog!=null)dialog.dismiss();if(approvalDialog==dialog)approvalDialog=null;});return receivingWanted?choice.get():TransferEngine.DuplicatePolicy.SKIP;
+    }
+    private void choosePreferredFolder(){
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);startActivityForResult(i,PREFERRED_FOLDER);
+    }
+    private void exportPreferred(File file){
+        String saved=prefs().getString("exportFolder",null);if(saved==null){choosePreferredFolder();return;}
+        saving.submit(()->{Uri created=null;try{
+            Uri tree=Uri.parse(saved);Uri parent=DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
+            String type=getContentResolver().getType(ReceivedProvider.uri(relativeReceived(file)));if(type==null)type="application/octet-stream";
+            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
+            Set<String> used=new HashSet<>();try(Cursor entries=getContentResolver().query(children,new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},null,null,null)){if(entries==null)throw new IOException("Cannot read preferred folder");while(entries.moveToNext())if(entries.getString(0)!=null)used.add(entries.getString(0).toLowerCase(Locale.ROOT));}
+            String name=safeDisplayName(file.getName(),used);created=DocumentsContract.createDocument(getContentResolver(),parent,type,name);if(created==null)throw new IOException("Cannot create file");
+            try(InputStream in=new FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(created,"w")){if(out==null)throw new IOException("Cannot write destination");byte[] b=new byte[128*1024];for(int n;(n=in.read(b))!=-1;)out.write(b,0,n);}
+            ui(()->Toast.makeText(this,"Saved to preferred folder: "+name,Toast.LENGTH_LONG).show());
+        }catch(Exception e){if(created!=null)try{DocumentsContract.deleteDocument(getContentResolver(),created);}catch(Exception ignored){}ui(()->error("Could not save to preferred folder. Choose it again or use Save a copy."));}});
+    }
+    private String relativeReceived(File f){
+        try{return receiveDir().getCanonicalFile().toPath().relativize(f.getCanonicalFile().toPath()).toString().replace(File.separatorChar,'/');}catch(Exception e){return f.getName();}
+    }
+    private File[] receivedFiles(){
+        List<File> files=new ArrayList<>();collectReceived(receiveDir(),files,0);return files.toArray(new File[0]);
+    }
+    private void collectReceived(File directory,List<File> files,int depth){
+        if(depth>16||files.size()>=2000||java.nio.file.Files.isSymbolicLink(directory.toPath()))return;
+        File[] children=directory.listFiles();if(children==null)return;for(File f:children){
+            if(files.size()>=2000)break;if(f.getName().startsWith(".")||java.nio.file.Files.isSymbolicLink(f.toPath()))continue;
+            if(f.isDirectory())collectReceived(f,files,depth+1);else if(f.isFile())files.add(f);
+        }
+    }
+    private void previewFile(File file){
+        if(file.getName().toLowerCase(Locale.ROOT).matches(".*\\.(txt|md)$")){
+            if(file.length()>64*1024){error("This text is too large for the preview. Open it in your preferred app.");return;}
+            try{String value=new String(java.nio.file.Files.readAllBytes(file.toPath()),java.nio.charset.StandardCharsets.UTF_8);TextView t=text(value,16,TEXT,false);t.setTextIsSelectable(true);t.setPadding(dp(18),dp(10),dp(18),dp(10));ScrollView sc=new ScrollView(this);sc.addView(t);new AlertDialog.Builder(this).setTitle(file.getName()).setView(sc).setPositiveButton("Close",null).show();}catch(Exception e){error("Preview unavailable.");}return;
+        }
+        saving.submit(()->{try{BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;BitmapFactory.decodeFile(file.getAbsolutePath(),o);if(o.outWidth<=0||o.outHeight<=0||o.outWidth>32768||o.outHeight>32768)throw new IOException("Unsupported image");int sample=1;while(Math.max(o.outWidth,o.outHeight)/sample>1200)sample*=2;o.inSampleSize=sample;o.inJustDecodeBounds=false;Bitmap preview=BitmapFactory.decodeFile(file.getAbsolutePath(),o);if(preview==null)throw new IOException("Cannot decode image");
+            ui(()->{ImageView view=new ImageView(this);view.setAdjustViewBounds(true);view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setImageBitmap(preview);AlertDialog d=new AlertDialog.Builder(this).setTitle(file.getName()).setView(view).setPositiveButton("Close",null).create();d.setOnDismissListener(v->{view.setImageDrawable(null);preview.recycle();});d.show();});
+        }catch(Exception|OutOfMemoryError e){ui(()->error("Image preview unavailable. Open the file in another app."));}});
     }
     private void goHome(){
         if(receivingWanted){new AlertDialog.Builder(this).setTitle("Stop receiving?").setMessage("The pairing session will close.").setPositiveButton("Stop",(d,w)->stopReceive()).setNegativeButton("Stay",null).show();return;}
         if(activeSend){new AlertDialog.Builder(this).setTitle("Return to Home?").setMessage("The current transfer can continue in the background with its notification. Open Transfers to monitor it.").setPositiveButton("Go Home",(d,w)->showHome()).setNegativeButton("Stay",null).show();return;}showHome();
     }
     @Override protected void onResume(){super.onResume();if("home".equals(screen))showHome();else if("settings".equals(screen))showSettings();}
-    private void openReceived(File file,boolean share){Uri u=ReceivedProvider.uri(file.getName());String mime=getContentResolver().getType(u);if(mime==null)mime="application/octet-stream";Intent i;if(share)i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,u);else i=new Intent(Intent.ACTION_VIEW).setDataAndType(u,mime);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);i.setClipData(ClipData.newRawUri(file.getName(),u));try{startActivity(Intent.createChooser(i,share?"Share file":"Open file"));}catch(ActivityNotFoundException e){error("No application can open this type of file.");}}
+    private void openReceived(File file,boolean share){Uri u=ReceivedProvider.uri(relativeReceived(file));String mime=getContentResolver().getType(u);if(mime==null)mime="application/octet-stream";Intent i;if(share)i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,u);else i=new Intent(Intent.ACTION_VIEW).setDataAndType(u,mime);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);i.setClipData(ClipData.newRawUri(file.getName(),u));try{startActivity(Intent.createChooser(i,share?"Share file":"Open file"));}catch(ActivityNotFoundException e){error("No application can open this type of file.");}}
     @Override public void onBackPressed(){if(screen.equals("home"))super.onBackPressed();else goHome();}
     private void scanPermission(){
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA_PERMISSION);return;}showScanner();

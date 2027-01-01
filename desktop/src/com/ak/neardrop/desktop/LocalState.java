@@ -9,9 +9,10 @@ import java.util.*;
 final class LocalState {
     private static final int MAX_QUEUE=256, MAX_HISTORY=160, MAX_BYTES=1024*1024;
     static final class Entry {
-        final File file; final long size,modified;
-        Entry(File f){this(f,f.length(),f.lastModified());}
-        Entry(File f,long s,long m){file=f;size=s;modified=m;}
+        final File file; final long size,modified; final String name;
+        Entry(File f){this(f,f.length(),f.lastModified(),f.getName());}
+        Entry(File f,String name){this(f,f.length(),f.lastModified(),name);}
+        Entry(File f,long s,long m,String n){file=f;size=s;modified=m;name=n;}
         boolean valid(){return file.isFile()&&file.canRead()&&file.length()==size&&file.lastModified()==modified;}
     }
     static final class Receipt {
@@ -50,7 +51,7 @@ final class LocalState {
             try{
                 String prefix="queue."+i+".",raw=p.getProperty(prefix+"path","");
                 if(raw.isEmpty())continue;File f=new File(raw);
-                Entry e=new Entry(f,Long.parseLong(p.getProperty(prefix+"size","-1")),Long.parseLong(p.getProperty(prefix+"modified","-1")));
+                Entry e=new Entry(f,Long.parseLong(p.getProperty(prefix+"size","-1")),Long.parseLong(p.getProperty(prefix+"modified","-1")),p.getProperty(prefix+"name",f.getName()));
                 if(e.valid())s.queue.add(e);else s.warning="Some queued files changed or moved. Select them again.";
             }catch(RuntimeException e){s.warning="Some saved files could not be restored.";}
         }
@@ -83,7 +84,7 @@ final class LocalState {
         p.setProperty("queue.count",Integer.toString(queue.size()));
         for(int i=0;i<queue.size();i++){
             Entry e=queue.get(i);String key="queue."+i+".";
-            p.setProperty(key+"path",e.file.getAbsolutePath());p.setProperty(key+"size",Long.toString(e.size));p.setProperty(key+"modified",Long.toString(e.modified));
+            p.setProperty(key+"name",e.name);p.setProperty(key+"path",e.file.getAbsolutePath());p.setProperty(key+"size",Long.toString(e.size));p.setProperty(key+"modified",Long.toString(e.modified));
         }
         p.setProperty("history.count",Integer.toString(history.size()));
         for(int i=0;i<history.size();i++){

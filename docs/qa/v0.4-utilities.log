@@ -1,0 +1,6 @@
+Java 8 target shared sources: PASS
+UtilitySmoke: PASS (49 checks)
+DiscoverySmoke: PASS (real UDP; no secret in advertisement; strict local endpoints; wrong code/full TLS pin rejected; deny/approve; actual file transfer; cancellation/stop; late approval revoked)
+CoreSmoke: PASS (bad pairing rejected; deny; resume offset 2097152, exact bytes; empty file)
+Live GitHub update check: NOT TESTED (UnknownHostException: api.github.com in cloud execution environment)
+Real Android device, Windows desktop, physical LAN/hotspot: NOT TESTED

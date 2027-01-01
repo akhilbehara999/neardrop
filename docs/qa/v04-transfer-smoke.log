@@ -1,0 +1,6 @@
+Path controls passed: traversal/absolute/reserved names, symlink source and receiver, prefix/case collisions, legacy path spoofing
+Nested files, duplicate basenames in separate directories, zero bytes and nested idempotent receipt verified
+Duplicate consent, skip, rename, replace, SHA-verified reuse passed
+Interrupted nested adaptive transfer resumed at verified offset 5242880
+Adaptive bounded write/concurrency policy exercised; one-to-many independent consent and continuation verified
+ALL V0.4 TRANSFER SMOKE TESTS PASSED

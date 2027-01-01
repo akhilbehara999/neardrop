@@ -7,13 +7,23 @@ import android.provider.OpenableColumns;
 import android.webkit.MimeTypeMap;
 import java.io.*;
 import java.util.*;
-/** Private read-only provider, accessible solely with explicit Android URI grants. */
+/** Private read-only provider; nested files accessible only through explicit URI grants. */
 public final class ReceivedProvider extends ContentProvider {
- static Uri uri(String filename){return new Uri.Builder().scheme("content").authority("com.ak.neardrop.received").appendPath(filename).build();}
+ static Uri uri(String relativeName){
+  Uri.Builder builder=new Uri.Builder().scheme("content").authority("com.ak.neardrop.received");
+  for(String component:relativeName.split("/",-1))builder.appendPath(component);
+  return builder.build();
+ }
  private File resolve(Uri uri)throws FileNotFoundException{
-  List<String> segments=uri.getPathSegments();if(segments.size()!=1)throw new FileNotFoundException();
-  String n=segments.get(0);if(n.isEmpty()||n.startsWith(".")||n.indexOf('/')>=0||n.indexOf(92)>=0)throw new FileNotFoundException();
-  try{File root=new File(getContext().getFilesDir(),"received").getCanonicalFile();File f=new File(root,n);if(!root.equals(f.getCanonicalFile().getParentFile())||!f.isFile()||java.nio.file.Files.isSymbolicLink(f.toPath()))throw new FileNotFoundException();return f;}catch(IOException e){throw new FileNotFoundException("Unavailable local file");}
+  List<String> segments=uri.getPathSegments();if(segments.isEmpty()||segments.size()>16)throw new FileNotFoundException();
+  try{
+   File root=new File(getContext().getFilesDir(),"received").getCanonicalFile(),f=root;
+   for(String n:segments){
+    if(n.isEmpty()||n.length()>180||n.startsWith(".")||n.endsWith(".")||n.endsWith(" ")||n.indexOf('/')>=0||n.indexOf(92)>=0||n.codePoints().anyMatch(c->c<32||c==127||Character.getType(c)==Character.FORMAT))throw new FileNotFoundException();
+    f=new File(f,n);if(java.nio.file.Files.isSymbolicLink(f.toPath()))throw new FileNotFoundException();
+   }
+   if(!f.getCanonicalFile().toPath().startsWith(root.toPath())||!f.isFile())throw new FileNotFoundException();return f;
+  }catch(IOException e){throw new FileNotFoundException("Unavailable local file");}
  }
  @Override public boolean onCreate(){return true;}
  @Override public String getType(Uri uri){try{String n=resolve(uri).getName();int dot=n.lastIndexOf('.');String mime=dot<0?null:MimeTypeMap.getSingleton().getMimeTypeFromExtension(n.substring(dot+1).toLowerCase(Locale.ROOT));return mime==null?"application/octet-stream":mime;}catch(Exception e){return "application/octet-stream";}}
