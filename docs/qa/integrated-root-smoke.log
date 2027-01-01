@@ -1,0 +1,8 @@
+Jan 1, 2027: shared v0.3 restored sources, clean Java 8 target build with JDK21; actual Blood WASM.
+PlannerSmoke: 7 chunk size/count boundary examples passed.
+CoreSmoke: bad token/pin rejected, denial before writing, pause/resume 2097152 bytes, SHA and byte equality, idempotent retry, no overwrite, empty file, path and public endpoint rejection. ALL CORE TESTS PASSED.
+LargeSmoke: 80 MiB TLS loopback, 4 MiB planner chunks, SHA match, 1.01s including preparation/verification, 79.6 MiB/s.
+V03Smoke: restart resume 5242880 bytes; corruption recovery offset 1048576; fresh consent and SHA verified. Batch rejection and exact manifest approval, forged grant/manifest rejected. Expired state removed, unrelated file kept, symlink and second listener rejected.
+3 × 20 MiB SHA checked: 1 stream 173.2 MiB/s; 2 streams 249.5 MiB/s; 3 streams 306.5 MiB/s. Host loopback only. Not Wi-Fi or real device performance.
+ALL V0.3 HOST TESTS PASSED.
+DiscoverySmoke: genuine UDP, no secret in advert, strict local endpoints, wrong code/full TLS pin rejected, deny/approve, real file transfer, cancel/stop, late approval revoked. PASSED.

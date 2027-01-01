@@ -1,0 +1,8 @@
+Restart resume offset=5242880; fresh consent and SHA verified
+Corruption recovery offset=1048576; fresh consent and SHA verified
+Batch rejection; exact manifest approval; spoofed grant/manifest rejected; SHA verified
+Expired state removed; unrelated file retained; second listener and symlink rejected
+Host loopback only: 1 stream(s), 60 MiB, 0.41s, 146.5 MiB/s; SHA verified
+Host loopback only: 2 stream(s), 60 MiB, 0.29s, 209.4 MiB/s; SHA verified
+Host loopback only: 3 stream(s), 60 MiB, 0.29s, 208.3 MiB/s; SHA verified
+ALL V0.3 HOST TESTS PASSED

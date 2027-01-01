@@ -1,0 +1,8 @@
+PASS arm64-v8a: version, SDK, certificate, ZIP data and 16 KiB native offsets
+45da4d4d64e29eb5d92caedd3b50f03b6e908c2d933e726152537c7008752639  NearDrop-0.3.0-arm64-v8a.apk
+PASS armeabi-v7a: version, SDK, certificate, ZIP data and 16 KiB native offsets
+1139054a575316138ed582790d5fe81c5527b88ca84da1c53560dbd5882b53a9  NearDrop-0.3.0-armeabi-v7a.apk
+PASS x86_64: version, SDK, certificate, ZIP data and 16 KiB native offsets
+d752974a069173b2aebfab8b0547ffbd07ce47c7bf7b6597e3563d35511a42b0  NearDrop-0.3.0-x86_64.apk
+PASS universal: version, SDK, certificate, ZIP data and 16 KiB native offsets
+030df29691f1873884fca9875d5855ee4126e99f7cff956205a2ccac91adfecd  NearDrop-0.3.0-universal.apk

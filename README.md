@@ -1,58 +1,64 @@
-# NearDrop
+# NearDrop v0.3.0 — Porcelain & Orange
 
-**Share files directly. No account. No internet needed.**
+NearDrop is an experimental offline-first file sharing utility for Android and Windows. The v0.3.0 preview includes the refreshed interface and expanded transfer features. Physical device and hotspot testing remain pending.
 
-NearDrop is an experimental offline-first file-transfer tool for Android and Windows. It pairs devices through QR codes and sends files across the same Wi-Fi network or an existing hotspot, using encrypted local transfers and a chunk planner written in **Blood**.
-
-## Downloads
+## Download v0.3.0 (preview)
 
 | Platform | Package |
 | --- | --- |
-| Android 9+ (ARM64) | [Download APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.2.0/NearDrop-0.2.0.apk) |
-| Windows 10/11 x64 | [Download portable ZIP](https://github.com/akhilbehara999/neardrop/releases/download/v0.2.0/NearDrop-0.2.0-Windows-x64.zip) |
+| Android 9+ (ARM64, most modern phones) | [ARM64 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-arm64-v8a.apk) |
+| Android 9+ (32-bit ARM) | [ARMv7 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-armeabi-v7a.apk) |
+| Android 9+ (x86_64) | [x86_64 APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-x86_64.apk) |
+| Android 9+ (all three architectures) | [Universal APK](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-universal.apk) |
+| Windows x64 portable | [ZIP with bundled Java](https://github.com/akhilbehara999/neardrop/releases/download/v0.3.0/NearDrop-0.3.0-Windows-x64.zip) |
 
-Windows: extract the archive and double-click `NearDrop.cmd`. Java is bundled. Android: install the APK; v0.2.0 upgrades v0.1 with the same package and signing certificate.
+[Release notes and checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.3.0)
 
 ## Interface
 
-**Windows (actual app-code render)**
+**Windows actual app-code render (light)**
 
-![Windows Send screen](docs/screenshots/windows-send.png)
+![Windows send screen](docs/screenshots/desktop-send.png)
 
-**Android (approved design concept; physical-device screenshot pending)**
+**Windows actual app-code render (dark)**
 
-![Android UI design](docs/screenshots/android-approved-concept.jpg)
+![Windows dark appearance](docs/screenshots/desktop-send-dark.png)
 
-## Highlights
+**Android approved concept (not a physical-device screenshot)**
 
-- Android ↔ Android, Android ↔ Windows and Windows ↔ Windows on a shared local network.
-- QR and copy/paste pairing; explicit consent for incoming files.
-- Multi-file selection, real transfer speed and progress, adaptive chunk sizing, resume within an active receiver session.
-- Direct TLS, certificate pinning, file integrity validation and collision-safe filenames.
-- No cloud service, login, telemetry or Internet dependency.
+![Android interface concept](docs/design/android.jpg)
 
-## UI refresh
-The Android and Windows interfaces share a light ivory, midnight ink and teal design, interlocking-arrow brand mark, and clear Send/Receive flows. Android adds Home, Transfers and Settings, real batch progress, and pause/resume controls. Windows adds the sidebar, drag-and-drop, QR image import, pairing controls and transfer receipts. The existing Blood chunk planner and shared Java transfer protocol are unchanged and compatible with v0.1.
+## What is new
 
-## Use
-1. Connect both devices to the same local network; if no router, enable a phone hotspot using system settings (mobile data need not be on if the device allows local hotspot connections). Join it from the other device. On Windows allow the app/Java through the private-network firewall if prompted; never disable the firewall.
-2. On receiver select Receive, choose the network address and receive destination. The QR contains the private IPv4 endpoint, temporary random pairing token and certificate fingerprint. Treat the pairing code like a temporary secret.
-3. On sender scan QR (Android; desktop QR import/manual code) or paste copied code, choose files and send. Receiver must explicitly accept each new file.
-4. Pause sending and retry the identical file while receiver session remains open; verified contiguous chunks resume. Ending the receive session or letting pairing expire discards incomplete files. Received files are revealed only after complete SHA-256 verification. Duplicate destination filenames never overwrite existing ones.
-5. Android receives to app-managed storage and offers explicit user export/share. On Windows choose a normal folder.
+- Porcelain & Orange visual identity, simple Send and Receive actions, light/dark appearance.
+- Nearby discovery on the same IPv4 subnet; verify the displayed receiver code, confirm the sender request code and approve the pairing. QR and manually copied pairing payload remain fallback options.
+- Guided Wi-Fi and hotspot connection using system settings, without requiring an Internet service.
+- Resume interrupted files across receiver restarts: verified chunks and manifests are stored privately for seven days. The sender saves a queue and asks for a fresh pairing and receiver approval. Restarting does not automatically send a file.
+- Exact batch manifest approval, and optional adaptive parallel transfers of 2–3 large files. Sequential transfer is the default. No claim of improved real Wi-Fi speed without physical benchmarks.
+- Android local transfer notification and foreground service for background/screen-lock use. Force close/task removal pauses the session and requires fresh pairing on reopen. Android 13+ notification permissions and device battery behavior apply.
+- Persistent local transfer history and Android Share menu support; received files can be exported or explicitly opened/shared.
+- ARM64, ARMv7, x86_64 and universal Android 9+ builds; Windows x64 portable package.
 
-## Architecture
-Blood 0.0.28 implements adaptive chunk sizing (256 KiB, 1 MiB or 4 MiB), count, bounds and resume offset checks; same code compiled into WebAssembly for desktop (Chicory 1.6.1) and ARM64 native library via JNI for Android.
-Java shared transport implements direct TLS 1.2/1.3 JSSE, temporary QR-pinned self-signed receiver certificate, random 256-bit session token, explicit file consent, SHA-256 per-chunk and final-file integrity, bounded streaming, no overwrite and session-scoped resume. Bouncy Castle 1.81 certificate construction. No custom cryptography.
-Private IPv4 addresses only; no Internet servers/discovery/telemetry. Android INTERNET permission required for local sockets; camera permission only for QR scan. Sender batches sequential files with adaptive chunks on one TCP stream per file; no claimed speedup from multiple sockets.
-User-managed hotspot association in system settings, no automatic hotspot controller. Desktop UI Java Swing, portable Windows x64 JRE. Android native Java and system file picker.
+## Getting started
 
-## Validation and caveats
-Host end-to-end using exact Blood Wasm + Java transport: QR round-trip, bad token/wrong certificate rejected before user consent, denied transfer, pause after 2 MiB then resume from exact verified offset, byte equality, duplicate retry idempotency, collision-safe filename, zero-byte file, path traversal and public-IP rejection. Actual phone-to-phone/phone-to-PC LAN/hotspot speed and QR camera require physical-device testing. Blood pre-alpha; experimental test version, not production security audited.
+1. Connect both devices to the same Wi-Fi, or turn on a phone hotspot in system settings and connect the other device to it. This does not require Internet access, although certain devices may require mobile data to enable a hotspot.
+2. On the receiver open Receive and choose the local network and destination. Start receiving. The receiver may be discoverable nearby while this session is active.
+3. Sender opens Send; choose the files, then use Nearby with the displayed verification code and receiver confirmation, or use Scan QR (Android), Import QR image (Windows), or Paste pairing code. Treat the actual QR/pairing payload as secret. Don't publish screenshots containing a real pairing code.
+4. Receiver sees an exact file manifest and explicitly approves it. Watch progress and data rate while the send is active. You can pause and later continue, including after restart with the same source files and a new secure pairing; receiver must retain its state and reapprove.
+5. Android stores received files privately until you open/share/export them. Windows saves to the selected folder. Existing files aren't overwritten.
 
-## Build
-JDK 21, Android platform 35, build tools35, NDK r27d, Blood 0.0.28. Maven dependencies: ZXing core 3.5.3, bcprov/bcpkix/bcutil-jdk18on 1.81, Chicory runtime/wasm 1.6.1. Prototype signing keys excluded from source.
+Windows: extract the full portable ZIP and open NearDrop.cmd; Java runtime is bundled. Allow incoming connections for private trusted networks only if Windows firewall asks. Android: install the right architecture or the universal APK; original package/signing certificate retained. Do not disable security protections.
 
-80 MiB loopback TLS regression: 4 MiB Blood-planned chunks, SHA match, wall 1.91s including hash prep and verification (~42.0 MiB/s). This is local cloud computer throughput, not a Wi-Fi or phone test.
+## Transport and security
 
-v0.2 release QA: all shared Blood/planner/TLS tests passed; Android compilation, signing certificate continuity, APK alignment and ARM64 native-library identity verified; desktop packaged JAR self-test verified QR round-trip, invalid pairing, multi-file and duplicate handling, navigation at 960x650, and progress at 50/100%. No physical device/emulator Android runtime or physical Windows launch test. Desktop preview images came from headless app rendering.
+Blood 0.0.28 plans bounded 256 KiB, 1 MiB and 4 MiB chunks and validates offsets. ARM64 uses the original native Blood library; ARMv7 and x86_64 use the exact Blood-compiled WASM mechanically translated through WABT 1.0.42 to native C, tested against the same Wasm outputs. Desktop uses the Blood WASM through Chicory.
+
+Java implements encrypted direct TLS 1.2/1.3, temporary QR-pinned receiver certificates, independent nearby pairing certificate with a manually verified prefix and full TLS pin, a 256-bit transfer token, receiver consent, SHA-256 chunk and final content validation, safe filenames, atomic resume journal, and no-overwrite destination handling. Discovery broadcasts only untrusted metadata on private selected IPv4 subnets; no transfer credential in UDP. IP/Wi-Fi firewall and broadcast filtering can affect discovery; QR/manual remains available.
+
+No cloud accounts, ads, external server or telemetry. This experimental preview has not had an independent security audit. Use trusted local networks and verify device codes. No production-security guarantee.
+
+## Build and tests
+
+Use JDK 21, Android SDK 35/build tools 35 and NDK r27d; WABT 1.0.42 for alternate ABIs. `android/restore-toolchains.sh` restores pinned official tools. Obtain the exact dependencies via `fetch-deps.sh` and validate against `deps-sha256.txt`. `android/build.sh` builds each Android ABI plus universal. The private signing key is deliberately excluded. `desktop/build-desktop.sh` builds the Windows JAR and portable package. The original Blood ARM64 and WASM artifacts and generated compatibility sources are included.
+
+Tests live in `tests/`. Host loopback tests cover Blood chunk boundaries, TLS auth and pinning, explicit approvals, persisted resume across restart, corrupted journal recovery, idempotency, collision-safe saves, exact batch grant enforcement, local UDP discovery with approval, and actual SHA-verified transfers. No physical-device/hotspot performance claims. 

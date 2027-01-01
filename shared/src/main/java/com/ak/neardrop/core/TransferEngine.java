@@ -7,20 +7,24 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.*;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.*;
 
 /** LAN-only file transfer. Every accepted file is streamed in Blood-planned,
  * SHA-256-verified chunks over an explicitly fingerprint-pinned TLS session.
- * Resume is supported within the same receiver session. */
+ * Each durable resume is authorized by a fresh pairing and consent. */
 public final class TransferEngine {
     public interface Listener {
         boolean accept(String name,long bytes);
+        default boolean acceptBatch(List<Offer> offers){for(Offer offer:offers)if(!accept(offer.name,offer.bytes))return false;return true;}
         void progress(String name,long done,long total);
         void completed(String name,File file);
         void status(String message);
     }
-    private static final String MAGIC="NEARDROP-1";
+    private static final String MAGIC="NEARDROP-1", BATCH_MAGIC="NEARDROP-BATCH-1", GRANTED_MAGIC="NEARDROP-GRANTED-1";
+    private static final int MAX_BATCH=100,MAX_GRANTS=128,MAX_STREAMS=3;
+    private static final long LARGE=16L*1024*1024;
     private static final byte REJECT=0,READY=1,ALREADY=2,OK=3,ERROR=4;
     private static final int TIMEOUT=120000;
     private static final long MAX_FILE=1L<<40; // 1 TiB bounded protocol
@@ -31,8 +35,8 @@ public final class TransferEngine {
     private TransferEngine(){}
     static String hex(byte[] b){StringBuilder s=new StringBuilder(b.length*2);for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
     static byte[] unhex(String s){if(!Pairing.hex64(s))throw new IllegalArgumentException("Invalid digest");byte[] a=new byte[32];for(int i=0;i<32;i++)a[i]=(byte)Integer.parseInt(s.substring(i*2,i*2+2),16);return a;}
-    private static MessageDigest digest(){try{return MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
-    private static byte[] fileHash(File f,AtomicBoolean cancelled)throws IOException {
+    static MessageDigest digest(){try{return MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
+    static byte[] fileHash(File f,AtomicBoolean cancelled)throws IOException {
         MessageDigest md=digest();byte[] b=new byte[BUFFER];try(InputStream in=new BufferedInputStream(new FileInputStream(f),BUFFER)){for(int n;(n=in.read(b))!=-1;){checkCancelled(cancelled);md.update(b,0,n);}}return md.digest();
     }
     static String safeName(String name){
@@ -46,150 +50,265 @@ public final class TransferEngine {
     }
     private static String id(String name,long size,byte[] hash){MessageDigest md=digest();md.update(name.getBytes(StandardCharsets.UTF_8));md.update((byte)0);md.update(Long.toString(size).getBytes(StandardCharsets.US_ASCII));md.update((byte)0);md.update(hash);return hex(md.digest());}
     private static void checkCancelled(AtomicBoolean c)throws InterruptedIOException{if(c!=null&&c.get())throw new InterruptedIOException("Transfer paused. Retry the same file and pairing code to resume.");}
+    public static final class Offer {
+        public final String name,sha256;public final long bytes;
+        private Offer(Manifest m){name=m.name;bytes=m.size;sha256=hex(m.hash);}
+    }
+    public static final class SendFile {
+        public final File file;public final String name;
+        public SendFile(File file,String name){this.file=Objects.requireNonNull(file);this.name=safeName(name==null?file.getName():name);}
+    }
+    private static final class Manifest {
+        final String name,id;final long size;final int chunk;final byte[] hash;
+        Manifest(String n,long s,int c,byte[] h){
+            name=safeName(n);size=s;chunk=c;hash=h.clone();
+            if(s<0||s>MAX_FILE||h.length!=32||c!=ChunkPlan.size(s))throw new IllegalArgumentException("Invalid manifest");
+            id=id(n,s,h);
+        }
+        static Manifest read(DataInputStream in)throws IOException {
+            String n=in.readUTF();long s=in.readLong();byte[] h=new byte[32];in.readFully(h);int c=in.readInt();return new Manifest(n,s,c,h);
+        }
+        void write(DataOutputStream out)throws IOException{out.writeUTF(name);out.writeLong(size);out.write(hash);out.writeInt(chunk);}
+    }
+    private static final class Prepared {
+        final SendFile source;final Manifest manifest;final long modified;
+        Prepared(SendFile s,Manifest m,long mod){source=s;manifest=m;modified=mod;}
+        void check()throws IOException{
+            if(source.file.length()!=manifest.size||source.file.lastModified()!=modified||!source.file.isFile())throw new IOException("Source changed after preparing "+manifest.name);
+        }
+    }
+    private static Prepared prepare(SendFile source,Listener listener,AtomicBoolean cancelled)throws IOException{
+        File f=source.file;if(!f.isFile()||!f.canRead())throw new IOException("File is unavailable");
+        long size=f.length(),modified=f.lastModified();
+        if(size<0||size>MAX_FILE)throw new IOException("File is too large");
+        listener.status("Preparing "+source.name+"…");byte[] h=fileHash(f,cancelled);
+        Prepared p=new Prepared(source,new Manifest(source.name,size,ChunkPlan.size(size),h),modified);p.check();return p;
+    }
     public static Receiver listen(InetAddress bind,File incomingDir,Listener listener)throws Exception{
-        Objects.requireNonNull(listener,"listener");
-        if(!Pairing.isLocalAddress(bind))throw new IllegalArgumentException("Select a local IPv4 Wi-Fi or hotspot address");
+        Objects.requireNonNull(listener,"listener");if(!Pairing.isLocalAddress(bind))throw new IllegalArgumentException("Select a local IPv4 Wi-Fi or hotspot address");
         return new Receiver(bind,incomingDir,listener);
     }
     public static final class Receiver implements AutoCloseable {
         private final SSLServerSocket server;
         private final Pairing pairing;
         private final Listener listener;
-        private final File dir,partials;
+        private final File dir;
+        private final ResumeStore store;
         private final long expires=System.currentTimeMillis()+PAIR_TTL;
-        private final Map<String,Partial> known=new HashMap<>();
+        private final ConcurrentMap<String,ResumeStore.State> known=new ConcurrentHashMap<>();
+        private final Set<String> legacyApproved=ConcurrentHashMap.newKeySet();
+        private final ConcurrentMap<String,Set<String>> grants=new ConcurrentHashMap<>();
+        private final Set<SSLSocket> active=ConcurrentHashMap.newKeySet();
+        private final Object consentLock=new Object(),finalLock=new Object();
+        private final Object[] stripes=new Object[64];
+        private final ExecutorService workers;
         private volatile boolean closing=false;
-        private volatile SSLSocket active;
         private final Thread thread;
         private Receiver(InetAddress bind,File target,Listener l)throws Exception{
             listener=l;dir=target.getCanonicalFile();
             if((!dir.isDirectory()&&!dir.mkdirs())||!dir.isDirectory())throw new IOException("Cannot use receive folder");
+            for(int i=0;i<stripes.length;i++)stripes[i]=new Object();
             TlsIdentity identity=TlsIdentity.fresh();byte[] secret=new byte[32];new SecureRandom().nextBytes(secret);
-            partials=Files.createTempDirectory(dir.toPath(),".neardrop-").toFile();
-            server=(SSLServerSocket)identity.context.getServerSocketFactory().createServerSocket();
-            try{server.setReuseAddress(false);server.bind(new InetSocketAddress(bind,0),8);server.setSoTimeout(1000);TlsIdentity.tlsOnly(server);}
-            catch(Exception e){try{server.close();}catch(IOException ignored){}partials.delete();throw e;}
-            pairing=new Pairing(bind.getHostAddress(),server.getLocalPort(),hex(secret),identity.fingerprint);
+            store=new ResumeStore(dir);SSLServerSocket candidate=null;
+            try{
+                candidate=(SSLServerSocket)identity.context.getServerSocketFactory().createServerSocket();
+                candidate.setReuseAddress(false);candidate.bind(new InetSocketAddress(bind,0),8);candidate.setSoTimeout(1000);TlsIdentity.tlsOnly(candidate);
+            }catch(Exception e){if(candidate!=null)try{candidate.close();}catch(IOException ignored){}store.close();throw e;}
+            server=candidate;pairing=new Pairing(bind.getHostAddress(),server.getLocalPort(),hex(secret),identity.fingerprint);
+            workers=new ThreadPoolExecutor(MAX_STREAMS,MAX_STREAMS,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<Runnable>(6),r->{Thread t=new Thread(r,"NearDrop receive worker");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
             thread=new Thread(this::loop,"NearDrop receiver");thread.setDaemon(true);thread.start();
         }
         public Pairing pairing(){return pairing;}
+        /** Nonblocking stop; wait from a worker/test if immediately restarting. */
+        public boolean awaitClosed(long timeoutMillis)throws InterruptedException{thread.join(Math.max(1,timeoutMillis));return !thread.isAlive();}
         private void loop(){
             try{
                 while(!closing&&System.currentTimeMillis()<expires){
-                    try(SSLSocket socket=(SSLSocket)server.accept()){
-                        active=socket;socket.setSoTimeout(TIMEOUT);socket.setTcpNoDelay(true);TlsIdentity.tlsOnly(socket);
-                        try{socket.startHandshake();handle(socket);}
-                        catch(IOException|RuntimeException e){if(!closing)listener.status("Connection ended. Retry the same file to resume if needed.");}
-                        finally{active=null;}
+                    try{
+                        SSLSocket socket=(SSLSocket)server.accept();active.add(socket);
+                        if(closing){active.remove(socket);socket.close();break;}
+                        try{workers.execute(()->serve(socket));}catch(RejectedExecutionException e){active.remove(socket);socket.close();}
                     }catch(SocketTimeoutException ignored){}catch(IOException e){if(!closing)listener.status("Receiver connection interrupted.");}
                 }
                 if(!closing)listener.status("Pairing expired. Start Receive again.");
-            }finally{closing=true;try{server.close();}catch(IOException ignored){}cleanup();}
+            }finally{
+                closing=true;try{server.close();}catch(IOException ignored){}
+                for(SSLSocket s:active)try{s.close();}catch(IOException ignored){}
+                workers.shutdown();
+                try{while(!workers.awaitTermination(1,TimeUnit.SECONDS)){}}
+                catch(InterruptedException e){workers.shutdownNow();Thread.currentThread().interrupt();}
+                try{store.close();}catch(IOException ignored){}
+            }
+        }
+        private void serve(SSLSocket socket){
+            try(SSLSocket s=socket){
+                if(closing)return;s.setSoTimeout(TIMEOUT);s.setTcpNoDelay(true);TlsIdentity.tlsOnly(s);s.startHandshake();handle(s);
+            }catch(IOException|RuntimeException e){if(!closing)listener.status("Connection ended. Retry the same file to resume if needed.");}
+            finally{active.remove(socket);}
+        }
+        private static void answer(DataOutputStream out,int code)throws IOException{out.writeByte(code);out.flush();}
+        private boolean authenticated(DataInputStream in)throws IOException{
+            String secret=in.readUTF();return Pairing.hex64(secret)&&MessageDigest.isEqual(unhex(pairing.token),unhex(secret))&&!closing&&System.currentTimeMillis()<expires;
         }
         private void handle(SSLSocket socket)throws IOException{
             DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),BUFFER));
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),BUFFER));
-            // Token only accepted after encrypted handshake; use constant-time equality.
-            if(!MAGIC.equals(in.readUTF())){out.writeByte(REJECT);out.flush();return;}
-            String secret=in.readUTF();
-            if(!Pairing.hex64(secret)||!MessageDigest.isEqual(unhex(pairing.token),unhex(secret))){out.writeByte(REJECT);out.flush();return;}
-            String rawName=in.readUTF(),name;long size=in.readLong();byte[] expected=new byte[32];in.readFully(expected);
-            int chunk=in.readInt();
-            try{name=safeName(rawName);if(size<0||size>MAX_FILE||chunk!=ChunkPlan.size(size))throw new IllegalArgumentException();}
-            catch(RuntimeException e){out.writeByte(REJECT);out.flush();return;}
-            String id=id(name,size,expected);Partial p=known.get(id);
-            if(p!=null&&p.finished!=null&&p.finished.isFile()){out.writeByte(ALREADY);out.flush();return;}
-            if(p==null){
-                if(known.size()>=MAX_ACCEPTED||size>dir.getUsableSpace()||closing){out.writeByte(REJECT);out.flush();return;}
-                if(!listener.accept(name,size)||closing){out.writeByte(REJECT);out.flush();return;}
-                p=new Partial(new File(partials,id+".part"),size,chunk);known.put(id,p);
+            String protocol=in.readUTF();
+            if(!MAGIC.equals(protocol)&&!BATCH_MAGIC.equals(protocol)&&!GRANTED_MAGIC.equals(protocol)){answer(out,REJECT);return;}
+            if(!authenticated(in)){answer(out,REJECT);return;}
+            if(BATCH_MAGIC.equals(protocol)){approveBatch(in,out);return;}
+            String grant=GRANTED_MAGIC.equals(protocol)?in.readUTF():null;final Manifest m;
+            try{m=Manifest.read(in);}catch(RuntimeException e){answer(out,REJECT);return;}
+            if(grant!=null){
+                Set<String> ids=Pairing.hex64(grant)?grants.get(grant):null;if(ids==null||!ids.contains(m.id)){answer(out,REJECT);return;}
             }
-            if(size-p.verified>dir.getUsableSpace()){out.writeByte(REJECT);out.flush();return;}
-            // Only an explicitly accepted exact file manifest can resume.
-            out.writeByte(READY);out.writeLong(p.verified);out.flush();
-            listener.progress(name,p.verified,size);
-            try(RandomAccessFile f=new RandomAccessFile(p.path,"rw")){
-                if(f.length()!=p.verified){known.remove(id);p.path.delete();throw new IOException("Partial file changed");}
-                f.seek(p.verified);
-                byte[] b=new byte[Math.min(MAX_CHUNK,chunk)],actual=new byte[32];
-                while(p.verified<size){
-                    long offset=in.readLong();int n=in.readInt();
-                    if(offset!=p.verified||n!=ChunkPlan.length(size,chunk,offset)||n<=0||n>b.length)throw new IOException("Invalid chunk");
-                    in.readFully(actual);in.readFully(b,0,n);MessageDigest md=digest();md.update(b,0,n);
-                    if(!MessageDigest.isEqual(actual,md.digest()))throw new IOException("Chunk hash mismatch");
-                    f.write(b,0,n);p.verified+=n;
-                    listener.progress(name,p.verified,size);
-                    if(closing)throw new InterruptedIOException("Receiver stopped");
+            // Stripes bound memory and prevent simultaneous writes to an identical manifest.
+            synchronized(stripes[(m.id.hashCode()&0x7fffffff)%stripes.length]){
+                if(grant==null&&!legacyApproved.contains(m.id)){
+                    synchronized(consentLock){
+                        if(closing||legacyApproved.size()>=MAX_ACCEPTED||!listener.accept(m.name,m.size)){answer(out,REJECT);return;}
+                        if(closing){answer(out,REJECT);return;}legacyApproved.add(m.id);
+                    }
                 }
-                f.getFD().sync();
+                if(closing){answer(out,REJECT);return;}receiveFile(m,in,out);
             }
-            // Validate complete content before making file visible. No overwrite.
-            if(!MessageDigest.isEqual(fileHash(p.path,null),expected)){
-                known.remove(id);p.path.delete();out.writeByte(ERROR);out.flush();throw new IOException("File hash mismatch");
+        }
+        private void approveBatch(DataInputStream in,DataOutputStream out)throws IOException{
+            int count=in.readInt();if(count<1||count>MAX_BATCH){answer(out,REJECT);return;}
+            ArrayList<Offer> offers=new ArrayList<>(count);Set<String> ids=new HashSet<>(),names=new HashSet<>();
+            try{for(int i=0;i<count;i++){
+                Manifest m=Manifest.read(in);if(!ids.add(m.id)||!names.add(m.name))throw new IllegalArgumentException("Duplicate manifest");offers.add(new Offer(m));
+            }}catch(RuntimeException e){answer(out,REJECT);return;}
+            synchronized(consentLock){
+                if(grants.size()>=MAX_GRANTS||closing||!listener.acceptBatch(Collections.unmodifiableList(offers))||closing){answer(out,REJECT);return;}
+                byte[] key=new byte[32];new SecureRandom().nextBytes(key);String grant=hex(key);grants.put(grant,Collections.unmodifiableSet(ids));
+                out.writeByte(READY);out.writeUTF(grant);out.flush();
             }
-            File finalFile=unique(name);
-            Files.move(p.path.toPath(),finalFile.toPath());p.finished=finalFile;
-            out.writeByte(OK);out.flush();listener.completed(name,finalFile);
+        }
+        private void receiveFile(Manifest m,DataInputStream in,DataOutputStream out)throws IOException{
+            ResumeStore.State p=known.get(m.id);
+            if(p==null){
+                synchronized(known){
+                    p=known.get(m.id);
+                    if(p==null){
+                        if(known.size()>=MAX_ACCEPTED){answer(out,REJECT);return;}
+                        try{p=store.load(m.id,m.name,m.size,m.chunk,m.hash);}catch(IOException e){answer(out,REJECT);throw e;}
+                        known.put(m.id,p);
+                    }
+                }
+            }
+            try{
+                if(p.completed!=null){
+                    // Idempotent receipt; never disclose existence before consent/grant.
+                    if(p.completed.isFile()&&!Files.isSymbolicLink(p.completed.toPath())&&p.completed.length()==m.size&&MessageDigest.isEqual(fileHash(p.completed,null),m.hash)){answer(out,ALREADY);return;}
+                    store.reset(p);known.remove(m.id,p);p=store.load(m.id,m.name,m.size,m.chunk,m.hash);known.put(m.id,p);
+                }
+                if(m.size-p.verified>dir.getUsableSpace()){answer(out,REJECT);return;}
+                out.writeByte(READY);out.writeLong(p.verified);out.flush();listener.progress(m.name,p.verified,m.size);
+                try(RandomAccessFile f=store.open(p.part);RandomAccessFile hashes=store.open(p.journal)){
+                    if(f.length()!=p.verified||hashes.length()!=ChunkPlan.count(p.verified,m.chunk)*32L)throw new IOException("Resume files changed");
+                    f.seek(p.verified);hashes.seek(hashes.length());byte[] b=new byte[m.chunk],actual=new byte[32];
+                    while(p.verified<m.size){
+                        long offset=in.readLong();int n=in.readInt();
+                        if(offset!=p.verified||n!=ChunkPlan.length(m.size,m.chunk,offset)||n<=0||n>b.length)throw new IOException("Invalid chunk");
+                        in.readFully(actual);in.readFully(b,0,n);MessageDigest md=digest();md.update(b,0,n);
+                        if(!MessageDigest.isEqual(actual,md.digest()))throw new IOException("Chunk hash mismatch");
+                        f.write(b,0,n);store.record(p,f,hashes,actual,n);listener.progress(m.name,p.verified,m.size);
+                        if(closing)throw new InterruptedIOException("Receiver stopped");
+                    }
+                    f.getFD().sync();
+                }
+                if(!MessageDigest.isEqual(fileHash(p.part.toFile(),null),m.hash)){store.reset(p);known.remove(m.id,p);answer(out,ERROR);throw new IOException("File hash mismatch");}
+                File destination;
+                synchronized(finalLock){destination=unique(m.name);store.planned(p,destination);Files.move(p.part,destination.toPath());store.finished(p,destination);}
+                answer(out,OK);listener.completed(m.name,destination);
+            }catch(IOException|RuntimeException e){
+                // Reload after any partial failure, validating journaled bytes.
+                known.remove(m.id,p);throw e;
+            }
         }
         private File unique(String name)throws IOException {
             int dot=name.lastIndexOf('.');String base=dot>0?name.substring(0,dot):name,ext=dot>0?name.substring(dot):"";
-            for(int i=0;i<10000;i++){String candidate=i==0?name:base+" ("+i+")"+ext;File f=new File(dir,candidate);if(!f.exists()&&!Files.isSymbolicLink(f.toPath()))return f;}
-            throw new IOException("Too many files with this name");
+            for(int i=0;i<10000;i++){
+                String suffix=i==0?"":" ("+i+")";String candidate;
+                if(i==0)candidate=name;
+                else if(base.length()+suffix.length()+ext.length()>180)candidate=base.substring(0,Math.max(1,180-suffix.length()-ext.length()))+suffix+ext.substring(0,Math.min(ext.length(),180-suffix.length()-1));
+                else candidate=base+suffix+ext;
+                File f=new File(dir,candidate);if(!f.exists()&&!Files.isSymbolicLink(f.toPath()))return f;
+            }throw new IOException("Too many files with this name");
         }
-        @Override public void close(){
-            closing=true;try{server.close();}catch(IOException ignored){}
-            SSLSocket s=active;if(s!=null)try{s.close();}catch(IOException ignored){}
-        }
-        private void cleanup(){for(Partial p:known.values())if(p.finished==null)p.path.delete();partials.delete();}
+        @Override public void close(){closing=true;try{server.close();}catch(IOException ignored){}for(SSLSocket s:active)try{s.close();}catch(IOException ignored){}}
     }
-    private static final class Partial {
-        final File path;final long total;final int chunk;long verified;File finished;
-        Partial(File p,long t,int c){path=p;total=t;chunk=c;}
-    }
-    public static void send(Pairing pairing,File file,String displayName,Listener listener,AtomicBoolean cancelled)throws Exception{
-        Objects.requireNonNull(pairing,"pairing");Objects.requireNonNull(listener,"listener");
-        final String name=safeName(displayName==null?file.getName():displayName);
-        if(!file.isFile()||!file.canRead())throw new IOException("File is unavailable");
-        long total=file.length();if(total<0||total>MAX_FILE)throw new IOException("File is too large");
-        listener.status("Preparing "+name+"…");long modified=file.lastModified();byte[] fullHash=fileHash(file,cancelled);
-        if(file.length()!=total||file.lastModified()!=modified)throw new IOException("Source changed while preparing");
-        int chunk=ChunkPlan.size(total);SSLContext ctx=TlsIdentity.pinnedClient(pairing.fingerprint);
+    private interface ClientExchange<T>{T run(DataInputStream in,DataOutputStream out)throws Exception;}
+    private static <T>T connect(Pairing p,AtomicBoolean cancelled,ClientExchange<T> exchange)throws Exception{
+        SSLContext ctx=TlsIdentity.pinnedClient(p.fingerprint);
         try(SSLSocket socket=(SSLSocket)ctx.getSocketFactory().createSocket()){
             AtomicBoolean ended=new AtomicBoolean(false);
             Thread watcher=new Thread(()->{
-                try{while(!ended.get()&&cancelled!=null&&!cancelled.get())Thread.sleep(100);}
-                catch(InterruptedException ignored){}
+                try{while(!ended.get()&&cancelled!=null&&!cancelled.get())Thread.sleep(100);}catch(InterruptedException ignored){}
                 if(!ended.get()&&cancelled!=null&&cancelled.get())try{socket.close();}catch(IOException ignored){}
             },"NearDrop cancel watcher");watcher.setDaemon(true);watcher.start();
             try{
-            checkCancelled(cancelled);socket.connect(new InetSocketAddress(InetAddress.getByName(pairing.host),pairing.port),15000);
-            socket.setSoTimeout(TIMEOUT);socket.setTcpNoDelay(true);TlsIdentity.tlsOnly(socket);socket.startHandshake();
-            DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),BUFFER));
-            DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),BUFFER));
-            out.writeUTF(MAGIC);out.writeUTF(pairing.token);out.writeUTF(name);out.writeLong(total);out.write(fullHash);out.writeInt(chunk);out.flush();
-            listener.status("Waiting for receiver…");
-            int answer=in.readUnsignedByte();
-            if(answer==ALREADY){listener.progress(name,total,total);listener.completed(name,file);return;}
-            if(answer!=READY)throw new IOException("Receiver rejected the file or pairing expired");
-            long offset=in.readLong();
-            if(!ChunkPlan.validOffset(total,chunk,offset))throw new IOException("Invalid resume offset");
-            listener.status(offset>0?"Resuming "+name:"Sending "+name);listener.progress(name,offset,total);
-            try(RandomAccessFile f=new RandomAccessFile(file,"r")){
-                f.seek(offset);byte[] b=new byte[chunk];
-                while(offset<total){
-                    checkCancelled(cancelled);
-                    int n=ChunkPlan.length(total,chunk,offset);f.readFully(b,0,n);
-                    MessageDigest md=digest();md.update(b,0,n);
-                    out.writeLong(offset);out.writeInt(n);out.write(md.digest());out.write(b,0,n);
-                    // Flush each chunk so the receiver can verify it and persist a resume checkpoint.
-                    out.flush();offset+=n;listener.progress(name,offset,total);
-                }
-            }
-            out.flush();checkCancelled(cancelled);
-            if(in.readUnsignedByte()!=OK)throw new IOException("Receiver could not verify file");
-            listener.completed(name,file);
+                checkCancelled(cancelled);socket.connect(new InetSocketAddress(InetAddress.getByName(p.host),p.port),15000);
+                socket.setSoTimeout(TIMEOUT);socket.setTcpNoDelay(true);TlsIdentity.tlsOnly(socket);socket.startHandshake();
+                DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),BUFFER));
+                DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),BUFFER));return exchange.run(in,out);
             }catch(IOException e){if(cancelled!=null&&cancelled.get())throw new InterruptedIOException("Transfer paused. Retry the same file and pairing code to resume.");throw e;}
             finally{ended.set(true);watcher.interrupt();}
         }
     }
+    public static void send(Pairing pairing,File file,String displayName,Listener listener,AtomicBoolean cancelled)throws Exception{
+        Objects.requireNonNull(pairing,"pairing");Objects.requireNonNull(listener,"listener");
+        sendPrepared(pairing,prepare(new SendFile(file,displayName),listener,cancelled),null,listener,cancelled);
+    }
+    private static void sendPrepared(Pairing pairing,Prepared p,String grant,Listener listener,AtomicBoolean cancelled)throws Exception{
+        p.check();Manifest m=p.manifest;
+        connect(pairing,cancelled,(in,out)->{
+            out.writeUTF(grant==null?MAGIC:GRANTED_MAGIC);out.writeUTF(pairing.token);if(grant!=null)out.writeUTF(grant);
+            m.write(out);out.flush();listener.status("Waiting for receiver: "+m.name+"…");
+            int answer=in.readUnsignedByte();
+            if(answer==ALREADY){listener.progress(m.name,m.size,m.size);listener.completed(m.name,p.source.file);return null;}
+            if(answer!=READY)throw new IOException("Receiver rejected the file or pairing expired");
+            long offset=in.readLong();if(!ChunkPlan.validOffset(m.size,m.chunk,offset))throw new IOException("Invalid resume offset");
+            listener.status(offset>0?"Resuming "+m.name:"Sending "+m.name);listener.progress(m.name,offset,m.size);
+            try(RandomAccessFile f=new RandomAccessFile(p.source.file,"r")){
+                f.seek(offset);byte[] b=new byte[m.chunk];
+                while(offset<m.size){
+                    checkCancelled(cancelled);int n=ChunkPlan.length(m.size,m.chunk,offset);f.readFully(b,0,n);MessageDigest md=digest();md.update(b,0,n);
+                    out.writeLong(offset);out.writeInt(n);out.write(md.digest());out.write(b,0,n);out.flush();offset+=n;listener.progress(m.name,offset,m.size);
+                }
+            }
+            out.flush();checkCancelled(cancelled);
+            if(in.readUnsignedByte()!=OK)throw new IOException("Receiver could not verify file");
+            listener.completed(m.name,p.source.file);return null;
+        });
+    }
+    /** Approve an exact immutable manifest before file bytes are sent.
+     * 1 stream defaults to sequential; 2/3 are opt-in for multiple large files. */
+    public static void sendBatch(Pairing pairing,List<SendFile> files,Listener listener,AtomicBoolean cancelled,int parallelism)throws Exception{
+        Objects.requireNonNull(pairing,"pairing");Objects.requireNonNull(listener,"listener");
+        if(files==null||files.isEmpty()||files.size()>MAX_BATCH||parallelism<1||parallelism>MAX_STREAMS)throw new IllegalArgumentException("Choose 1–100 files and 1–3 streams");
+        ArrayList<Prepared> prepared=new ArrayList<>();Set<String> names=new HashSet<>();
+        for(SendFile file:new ArrayList<>(files)){if(!names.add(file.name))throw new IllegalArgumentException("Duplicate display names in batch");prepared.add(prepare(file,listener,cancelled));}
+        String grant=connect(pairing,cancelled,(in,out)->{
+            out.writeUTF(BATCH_MAGIC);out.writeUTF(pairing.token);out.writeInt(prepared.size());for(Prepared p:prepared)p.manifest.write(out);
+            out.flush();listener.status("Waiting for approval of "+prepared.size()+" files…");
+            if(in.readUnsignedByte()!=READY)throw new IOException("Batch rejected or unsupported; ask receiver to approve or use individual transfers");
+            String g=in.readUTF();if(!Pairing.hex64(g))throw new IOException("Invalid batch grant");return g;
+        });
+        long largeCount=prepared.stream().filter(p->p.manifest.size>=LARGE).count();
+        int streams=Math.min(parallelism,(int)Math.max(1,largeCount));
+        if(streams<=1){for(Prepared p:prepared){checkCancelled(cancelled);sendPrepared(pairing,p,grant,listener,cancelled);}return;}
+        AtomicBoolean stop=cancelled==null?new AtomicBoolean():cancelled;
+        ExecutorService pool=Executors.newFixedThreadPool(streams,r->{Thread t=new Thread(r,"NearDrop batch sender");t.setDaemon(true);return t;});
+        CompletionService<Void> completions=new ExecutorCompletionService<>(pool);
+        try{
+            for(Prepared p:prepared)completions.submit(()->{checkCancelled(stop);sendPrepared(pairing,p,grant,listener,stop);return null;});
+            for(int i=0;i<prepared.size();i++){
+                try{completions.take().get();}
+                catch(ExecutionException e){stop.set(true);Throwable cause=e.getCause();if(cause instanceof Exception)throw (Exception)cause;throw new IOException("Parallel transfer failed",cause);}
+            }
+        }finally{pool.shutdownNow();pool.awaitTermination(15,TimeUnit.SECONDS);}
+    }
 }
+

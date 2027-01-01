@@ -2,6 +2,7 @@ package com.ak.neardrop.desktop;
 
 import com.ak.neardrop.core.Pairing;
 import com.ak.neardrop.core.TransferEngine;
+import com.ak.neardrop.core.Discovery;
 import com.google.zxing.*;
 import com.google.zxing.common.*;
 import com.google.zxing.qrcode.QRCodeWriter;
@@ -21,10 +22,11 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class NearDrop {
-    private static final Color INK = Design.INK, MUTED = Design.MUTED,
-        PAPER = Design.CREAM, WHITE = Color.WHITE, MINT = Design.TEAL,
+    private static Color INK = Design.INK, MUTED = Design.MUTED,
+        PAPER = Design.CREAM, WHITE = Design.WHITE, MINT = Design.TEAL,
         LIGHT = Design.MINT;
     private final JFrame frame;
+    private final LocalState state;
     private final JPanel rootPanel;
     private final CardLayout pages = new CardLayout() {
         @Override public Dimension preferredLayoutSize(Container parent) {
@@ -34,15 +36,26 @@ public final class NearDrop {
     };
     private final JPanel page = new JPanel(pages);
     private final JLabel status = new JLabel("Ready on your local network");
-    private final JTextArea receipt = new JTextArea(2, 36);
+    private final DefaultListModel<LocalState.Receipt> receiptModel=new DefaultListModel<>();
+    private final JList<LocalState.Receipt> receipt=new JList<>(receiptModel);
+    private final JLabel receiptDetail=label("Select a verified transfer to open its file or folder.",13,false);
     private final JProgressBar progress = new JProgressBar(0, 1000);
     private final JLabel speed = new JLabel("No active transfer"), qr = new JLabel("Start receiving to create a QR code", SwingConstants.CENTER);
     private final JTextArea pairInput = new JTextArea(2, 28), pairOutput = new JTextArea(2, 28);
-    private final JPanel fileRows=Design.stack();
+    private final JPanel fileRows=Design.stack(),incomingRows=Design.stack(), nearbyRows=Design.stack();
+    private final JLabel nearbyNet=label("Checking local network",13,true);
+    private final JLabel queueHint=label("Pair with a device to start",12,false);
+    private JPanel progressControls;
+    private JCheckBox parallelFooter,parallelSettings;
+    private final Map<String,JProgressBar> incomingBars=new LinkedHashMap<>();
+    private final Map<String,JLabel> incomingCaptions=new LinkedHashMap<>();
     private final Map<String,JButton> navItems=new LinkedHashMap<>();
     private final JLabel networkStatus=label("Checking local network",13,true),
         pairState=label("No device paired",16,true), pairDetail=label("Import a QR or paste a code to begin.",12,false),
-        settingsFolder=label("",13,false);
+        settingsFolder=label("",13,false),
+        discoveryCode=label("Start Receive to get a discovery code.",15,true),
+        discoveryStatus=label("Visible only while receiving.",12,false);
+    private final JButton nearby=Design.button("Find nearby devices","transfer",false);
     private final JLabel filesLabel = new JLabel("No files selected"), directoryLabel = new JLabel();
     private final JButton send = Design.button("Start transfer","plane",true), pickFiles = Design.button("Browse files","folder",false),
         start = Design.button("Start receiving","receive",true), copy = Design.button("Copy pairing code","code",false),
@@ -51,72 +64,134 @@ public final class NearDrop {
     private final JButton pasteCode=Design.button("Paste pairing code","code",false);
     private final JComboBox<NetworkChoice> addresses = new JComboBox<>();
     private final List<File> files = new ArrayList<>();
+    private final Map<File,LocalState.Entry> queueEntries=new LinkedHashMap<>();
+    private static final class RowState {
+        long done,total;boolean confirmed;
+        RowState(long total){this.total=total;}
+    }
+    private final Map<String,RowState> tracked=new LinkedHashMap<>();
+    private final Map<String,JProgressBar> rowBars=new LinkedHashMap<>();
+    private final Map<String,JLabel> rowCaptions=new LinkedHashMap<>();
+    private volatile Discovery.Advertiser advert;
+    private boolean pairingInProgress=false;
     private volatile TransferEngine.Receiver receiver;
     private volatile AtomicBoolean sending;
     private File directory = new File(System.getProperty("user.home"), "Downloads");
-    private volatile int nextFile = 0;
-    private String previousPair = "";
+    private volatile Thread sendThread;
+    private volatile boolean sendCloseRequested;
     private long lastTime, lastBytes;
-    private String currentFile = "";
+    
     private boolean busyReceiver;
     private boolean receiveActive;
-    private NearDrop(boolean preview) {
-        frame=preview?null:new JFrame("NearDrop 0.2.0");
+    private NearDrop(boolean preview,LocalState state) {
+        this.state=state;
+        frame=preview?null:new JFrame("NearDrop v0.3");
+        if(state.destination!=null&&state.destination.isDirectory()&&state.destination.canWrite())directory=state.destination;
+        for(LocalState.Entry e:state.queue){
+            if(files.stream().noneMatch(f->sameName(f,e.file))){files.add(e.file);queueEntries.put(e.file,e);}
+        }
         if (!directory.isDirectory()) directory = new File(System.getProperty("user.home"));
-        if(frame!=null) { frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        if(frame!=null) { frame.setIconImage(Design.brandImage()); frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() { @Override public void windowClosing(WindowEvent e) {
-            if (sending != null) sending.set(true);
-            closeReceiver();
-            frame.dispose();
-            System.exit(0);
+            if(sendCloseRequested)return;
+            sendCloseRequested=true;if(sending!=null)sending.set(true);
+            closeReceiver();persistState();
+            Thread worker=sendThread;
+            if(worker!=null&&worker.isAlive()){
+                frame.setTitle("NearDrop — saving transfer queue…");
+                new Thread(()->{try{worker.join(3500);}catch(InterruptedException ignored){}
+                    onUi(()->{persistState();frame.dispose();System.exit(0);});},"neardrop-exit").start();
+            }else{frame.dispose();System.exit(0);}
         }}); }
         JPanel main=new JPanel(new BorderLayout());rootPanel=main;main.setBackground(PAPER);
-        JPanel sidebar=Design.stack();sidebar.setOpaque(true);sidebar.setBackground(WHITE);sidebar.setBorder(new EmptyBorder(25,15,20,15));sidebar.setPreferredSize(new Dimension(240,600));
-        JLabel brand=new JLabel("NearDrop",new Design.Symbol("brand",MINT,40),SwingConstants.LEFT);brand.setFont(Design.font(24,true));brand.setForeground(INK);brand.setIconTextGap(12);sidebar.add(brand);sidebar.add(Box.createVerticalStrut(38));
+        JPanel sidebar=Design.stack();sidebar.setOpaque(true);sidebar.setBackground(PAPER);sidebar.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,0,0,1,Design.LINE),new EmptyBorder(28,13,20,13)));sidebar.setPreferredSize(new Dimension(205,600));
+        JLabel brand=new JLabel("NearDrop",new Design.Symbol("brand",MINT,40),SwingConstants.LEFT);brand.setFont(Design.font(21,true));brand.setForeground(INK);brand.setIconTextGap(12);sidebar.add(brand);sidebar.add(Box.createVerticalStrut(38));
         String[][] nav={{"Home","home"},{"Send","send"},{"Receive","receive"},{"Transfers","transfer"},{"Settings","settings"}};
         for(String[] n:nav){JButton btn=Design.nav(n[0],n[1]);String name=n[0].toLowerCase(Locale.ROOT);navItems.put(name,btn);btn.addActionListener(e->go(name));sidebar.add(btn);sidebar.add(Box.createVerticalStrut(9));}
-        sidebar.add(Box.createVerticalGlue());JSeparator sep=new JSeparator();sep.setMaximumSize(new Dimension(Integer.MAX_VALUE,1));sidebar.add(sep);sidebar.add(Box.createVerticalStrut(14));sidebar.add(networkStatus);sidebar.add(label("Offline sharing  ·  v0.2.0",12,false));
+        sidebar.add(Box.createVerticalGlue());JSeparator sep=new JSeparator();sep.setMaximumSize(new Dimension(Integer.MAX_VALUE,1));sidebar.add(sep);sidebar.add(Box.createVerticalStrut(14));sidebar.add(networkStatus);sidebar.add(label("Offline sharing  ·  v0.3.0",12,false));
         main.add(sidebar,BorderLayout.WEST);
         JPanel work=new JPanel(new BorderLayout(8,8));work.setOpaque(false);work.setBorder(new EmptyBorder(10,10,10,10));
         page.setOpaque(false);page.add(homePage(),"home");page.add(sendPage(),"send");page.add(receivePage(),"receive");page.add(transfersPage(),"transfers");page.add(settingsPage(),"settings");
         JScrollPane viewport=new JScrollPane(page);viewport.setBorder(null);viewport.getViewport().setBackground(PAPER);viewport.getVerticalScrollBar().setUnitIncrement(18);
         work.add(viewport,BorderLayout.CENTER);
-        JPanel footer=Design.card(10);JPanel f=Design.stack();f.add(status);progress.setForeground(MINT);progress.setStringPainted(true);progress.setPreferredSize(new Dimension(0,14));progress.setMaximumSize(new Dimension(Integer.MAX_VALUE,14));f.add(Box.createVerticalStrut(6));f.add(progress);f.add(Box.createVerticalStrut(4));f.add(row(speed,cancel));footer.add(f);work.add(footer,BorderLayout.SOUTH);
+        JPanel footer=Design.card(10);JPanel f=Design.stack();f.add(status);progress.setForeground(MINT);progress.setStringPainted(true);progress.setPreferredSize(new Dimension(0,14));progress.setMaximumSize(new Dimension(Integer.MAX_VALUE,14));progressControls=Design.stack();progressControls.add(Box.createVerticalStrut(6));progressControls.add(progress);progressControls.add(Box.createVerticalStrut(4));progressControls.add(row(speed,cancel));progressControls.setVisible(false);f.add(progressControls);footer.add(f);work.add(footer,BorderLayout.SOUTH);
         main.add(work,BorderLayout.CENTER);
         if(frame!=null){frame.setContentPane(main);frame.setMinimumSize(new Dimension(960,650));frame.setSize(1380,880);frame.setLocationRelativeTo(null);}
         go("send");
         refreshAddresses(); cancel.setEnabled(false); copy.setEnabled(false); stop.setEnabled(false);
+        reloadHistory();
+        if(!files.isEmpty()){send.setText("Resume queue");status.setText("Restored "+files.size()+" pending files. Pair again to resume.");}
+        if(!state.warning.isEmpty())status.setText(state.warning);
         directoryLabel.setText(directory.getAbsolutePath());settingsFolder.setText(directory.getAbsolutePath());
         pairOutput.setEditable(false);
-        cancel.addActionListener(e -> { if (sending != null) { sending.set(true); status.setText("Cancelling securely…"); } });
+        cancel.setText("Pause");cancel.addActionListener(e -> { if (sending != null) { sending.set(true); status.setText("Pausing securely…"); } });
         if(frame!=null)frame.setVisible(true);
     }
     private void go(String name){pages.show(page,name);for(Map.Entry<String,JButton> e:navItems.entrySet())e.getValue().setSelected(e.getKey().equals(name));page.revalidate();page.repaint();}
-    private JPanel title(String heading,String sub){JPanel p=Design.stack();p.add(label(heading,34,true));p.add(Box.createVerticalStrut(4));p.add(label(sub,16,false));return p;}
+    private JPanel title(String heading,String sub){JPanel p=Design.stack();p.add(label(heading,50,true));p.add(Box.createVerticalStrut(2));p.add(label(sub,19,false));return p;}
     private JPanel homePage(){
         JPanel p=Design.card(26);p.add(title("Share without limits.","Move files between nearby devices, without cloud storage."),BorderLayout.NORTH);
         JPanel body=Design.stack();body.add(Box.createVerticalStrut(20));Design.DropIllustration art=new Design.DropIllustration();body.add(art);
-        body.add(Box.createVerticalStrut(20));JButton a=Design.button("Send files","send",true),b=Design.button("Receive files","receive",false);a.addActionListener(e->go("send"));b.addActionListener(e->go("receive"));body.add(row(a,b));
-        body.add(Box.createVerticalStrut(18));body.add(label("1. Connect both devices to the same Wi-Fi or phone hotspot.",15,false));body.add(Box.createVerticalStrut(8));body.add(label("2. Start Receive on one device, then scan or copy its QR.",15,false));body.add(Box.createVerticalStrut(8));body.add(label("3. Choose files and approve the incoming transfer.",15,false));p.add(body);return p;
+        body.add(Box.createVerticalStrut(20));JButton a=Design.button("Send files","send",true),b=Design.button("Receive files","receive",false),setup=Design.button("Network setup","settings",false);a.addActionListener(e->go("send"));b.addActionListener(e->go("receive"));setup.addActionListener(e->networkGuide());body.add(row(a,b,setup));
+        body.add(Box.createVerticalStrut(18));body.add(label("1. Connect both devices to the same Wi-Fi or phone hotspot.",15,false));body.add(Box.createVerticalStrut(8));body.add(label("2. Start Receive, then find the device, scan or copy its QR.",15,false));body.add(Box.createVerticalStrut(8));body.add(label("3. Choose files and approve the incoming transfer.",15,false));p.add(body);return p;
     }
     private JPanel transfersPage(){
-        JPanel p=Design.card(26);p.add(title("Transfers","Verified receipts from this app session."),BorderLayout.NORTH);
-        receipt.setEditable(false);receipt.setLineWrap(true);receipt.setWrapStyleWord(true);receipt.setFont(Design.font(15,false));receipt.setForeground(INK);
+        JPanel p=Design.card(26);p.add(title("Transfers","Verified history, saved on this device."),BorderLayout.NORTH);
+        receipt.setFont(Design.font(15,false));receipt.setForeground(INK);receipt.setBackground(WHITE);
+        receipt.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         JScrollPane sc=new JScrollPane(receipt);sc.setBorder(BorderFactory.createLineBorder(Design.LINE));p.add(sc);
-        JPanel bottom=Design.stack();bottom.add(label("Only files confirmed by the receiver appear here.",13,false));p.add(bottom,BorderLayout.SOUTH);return p;
+        JPanel bottom=Design.stack();bottom.add(receiptDetail);bottom.add(Box.createVerticalStrut(8));
+        JButton open=Design.button("Open file","file",false),folder=Design.button("Open folder","folder",false),clear=Design.button("Clear history","close",false);
+        open.setEnabled(false);folder.setEnabled(false);
+        receipt.addListSelectionListener(e->{LocalState.Receipt r=receipt.getSelectedValue();boolean exists=r!=null&&r.file.isFile();
+            open.setEnabled(exists);folder.setEnabled(r!=null&&r.file.getParentFile()!=null&&r.file.getParentFile().isDirectory());
+            receiptDetail.setText(r==null?"Select a verified transfer to open its file or folder.":formatBytes(r.size)+"  ·  "+(exists?"File available":"File moved or removed"));
+        });
+        open.addActionListener(e->{LocalState.Receipt r=receipt.getSelectedValue();if(r!=null)openReceipt(r.file);});
+        folder.addActionListener(e->{LocalState.Receipt r=receipt.getSelectedValue();if(r!=null)openReceipt(r.file.getParentFile());});
+        clear.addActionListener(e->{if(JOptionPane.showConfirmDialog(frame,"Remove transfer history from this device? Your files are not deleted.","Clear history",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION){state.history.clear();persistState();reloadHistory();}});
+        bottom.add(row(open,folder,clear));p.add(bottom,BorderLayout.SOUTH);return p;
     }
+    private void reloadHistory(){receiptModel.clear();for(LocalState.Receipt r:state.history)receiptModel.addElement(r);}
+    private void openReceipt(File f){try{if(f==null||!f.exists()||!Desktop.isDesktopSupported())throw new IOException();Desktop.getDesktop().open(f);}
+        catch(Exception e){error("The selected file or folder is unavailable.");}}
     private JPanel settingsPage(){
         JPanel p=Design.card(26);p.add(title("Settings","Your device, your files."),BorderLayout.NORTH);
-        JPanel list=Design.stack();list.add(label("Receive destination",19,true));list.add(Box.createVerticalStrut(8));list.add(settingsFolder);list.add(Box.createVerticalStrut(10));JButton change=Design.button("Choose folder","folder",false);change.addActionListener(e->chooseDirectory());list.add(change);list.add(Box.createVerticalStrut(25));list.add(label("Connection",19,true));list.add(label("Local Wi-Fi or hotspot only. No account or internet is required.",14,false));list.add(Box.createVerticalStrut(20));list.add(label("Security",19,true));list.add(label("Temporary QR pairing, encrypted TLS and verified file integrity.",14,false));list.add(Box.createVerticalStrut(20));list.add(label("NearDrop 0.2.0",16,true));p.add(list);return p;
+        JPanel list=Design.stack();list.add(label("Receive destination",19,true));list.add(Box.createVerticalStrut(8));list.add(settingsFolder);list.add(Box.createVerticalStrut(10));JButton change=Design.button("Choose folder","folder",false);change.addActionListener(e->chooseDirectory());list.add(change);
+        list.add(Box.createVerticalStrut(20));list.add(label("Appearance",19,true));
+        JCheckBox night=new JCheckBox("Dark mode",state.dark);night.setOpaque(false);night.setFont(Design.font(15,true));
+        night.addActionListener(e->{state.dark=night.isSelected();persistState();changeTheme(state.dark);});list.add(night);
+        list.add(Box.createVerticalStrut(20));list.add(label("Connection",19,true));list.add(label("Local Wi-Fi or hotspot only. No internet or account is required.",14,false));JButton help=Design.button("Network setup guide","settings",false);help.addActionListener(e->networkGuide());list.add(help);
+        list.add(Box.createVerticalStrut(20));list.add(label("Transfer performance",19,true));
+        parallelSettings=new JCheckBox("Experimental adaptive parallel file sending",state.parallel);parallelSettings.setOpaque(false);parallelSettings.setFont(Design.font(14,true));parallelSettings.addActionListener(e->setParallel(parallelSettings.isSelected()));list.add(parallelSettings);
+        list.add(label("Off by default; throughput varies by network and storage.",13,false));
+        list.add(Box.createVerticalStrut(20));list.add(label("Security",19,true));list.add(label("Fresh pairing, explicit file approval, verified local resume.",14,false));
+        list.add(Box.createVerticalStrut(20));list.add(label("NearDrop 0.3.0",16,true));p.add(list);return p;
+    }
+    private void networkGuide(){
+        String[] options={"Wi-Fi settings","Mobile hotspot settings","Refresh network","Close"};
+        String instruction="1. Put both devices on the same Wi-Fi. No internet access is needed.\n"+
+            "2. Without a router, turn on Mobile hotspot on either device in system settings, then join it from the other.\n"+
+            "    Some devices require a data connection to enable hotspot. NearDrop cannot change that.\n"+
+            "3. Allow NearDrop / Java through Windows Firewall on Private networks if prompted.\n"+
+            "4. Open Receive and choose the Wi-Fi or hotspot address. Find nearby devices or use QR.\n"+
+            "If nothing appears, check guest network isolation, VPN and firewall; use QR on the same local network.";
+        int result=JOptionPane.showOptionDialog(frame,instruction,"Offline connection guide",JOptionPane.DEFAULT_OPTION,JOptionPane.INFORMATION_MESSAGE,null,options,options[3]);
+        if(result==0||result==1){
+            if(!System.getProperty("os.name","").toLowerCase(Locale.ROOT).contains("win")){status.setText("Open your operating system network settings.");return;}
+            try{new ProcessBuilder("cmd","/c","start","",result==0?"ms-settings:network-wifi":"ms-settings:network-mobilehotspot").start();}
+            catch(IOException e){error("Open Windows Settings > Network & internet manually.");}
+        }else if(result==2&&receiver==null&&!busyReceiver)refreshAddresses();
     }
     private JPanel sendPage() {
-        JPanel outer=new JPanel(new BorderLayout(8,0));outer.setOpaque(false);
-        JPanel main=Design.card(23);main.add(title("Send files","Share directly, without internet."),BorderLayout.NORTH);
+        JPanel outer=new JPanel(new BorderLayout(20,16));outer.setOpaque(false);outer.setBorder(new EmptyBorder(17,17,12,17));
+        JPanel heading=title("Send files.","Share directly, without internet.");outer.add(heading,BorderLayout.NORTH);
+        JPanel main=new JPanel(new BorderLayout(12,12));main.setOpaque(false);
         JPanel drop=new JPanel(new GridBagLayout()){
-            @Override protected void paintComponent(Graphics raw){Graphics2D g=(Graphics2D)raw.create();Design.aa(g);g.setColor(Design.PALE);g.fillRoundRect(0,0,getWidth()-1,getHeight()-1,22,22);g.setColor(new Color(147,204,193));g.setStroke(new BasicStroke(1.5f,0,0,10,new float[]{8,5},0));g.drawRoundRect(1,1,getWidth()-3,getHeight()-3,20,20);g.dispose();super.paintComponent(raw);}
-        };drop.setOpaque(false);drop.setPreferredSize(new Dimension(410,310));drop.setMinimumSize(new Dimension(290,250));
+            @Override protected void paintComponent(Graphics raw){Graphics2D g=(Graphics2D)raw.create();Design.aa(g);g.setColor(Design.PALE);g.fillRoundRect(0,0,getWidth()-1,getHeight()-1,22,22);g.dispose();super.paintComponent(raw);}
+        };drop.setOpaque(false);drop.setPreferredSize(new Dimension(410,234));drop.setMinimumSize(new Dimension(290,195));
         JPanel content=Design.stack();Design.DropIllustration illustration=new Design.DropIllustration();illustration.setAlignmentX(Component.CENTER_ALIGNMENT);JLabel here=label("Drop files here",25,true);here.setAlignmentX(Component.CENTER_ALIGNMENT);JLabel or=label("or",15,false);or.setAlignmentX(Component.CENTER_ALIGNMENT);
-        content.add(illustration);content.add(here);content.add(Box.createVerticalStrut(4));content.add(or);content.add(Box.createVerticalStrut(10));content.add(pickFiles);illustration.setAlignmentX(Component.CENTER_ALIGNMENT);here.setAlignmentX(Component.CENTER_ALIGNMENT);or.setAlignmentX(Component.CENTER_ALIGNMENT);pickFiles.setAlignmentX(Component.CENTER_ALIGNMENT);drop.add(content);
+        pickFiles.putClientProperty("black",true);pickFiles.putClientProperty("primary",true);pickFiles.setForeground(Color.WHITE);pickFiles.setIcon(new Design.Symbol("folder",Color.WHITE,22));content.add(illustration);content.add(here);content.add(Box.createVerticalStrut(10));content.add(pickFiles);illustration.setAlignmentX(Component.CENTER_ALIGNMENT);here.setAlignmentX(Component.CENTER_ALIGNMENT);or.setAlignmentX(Component.CENTER_ALIGNMENT);pickFiles.setAlignmentX(Component.CENTER_ALIGNMENT);drop.add(content);
         javax.swing.TransferHandler handler=new javax.swing.TransferHandler(){
             @Override public boolean canImport(TransferSupport support){return sending==null && support.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor);}
             @Override public boolean importData(TransferSupport support){if(!canImport(support))return false;try{
@@ -124,12 +199,18 @@ public final class NearDrop {
             }catch(Exception e){return false;}}
         };drop.setTransferHandler(handler);main.setTransferHandler(handler);
         JPanel body=new JPanel(new BorderLayout(0,14));body.setOpaque(false);body.add(drop,BorderLayout.NORTH);
-        JScrollPane list=new JScrollPane(fileRows);list.setBorder(BorderFactory.createLineBorder(Design.LINE));list.getViewport().setBackground(WHITE);list.setPreferredSize(new Dimension(0,130));body.add(list,BorderLayout.CENTER);main.add(body);
-        JPanel footer=new JPanel(new BorderLayout(12,0));footer.setOpaque(false);filesLabel.setFont(Design.font(15,false));footer.add(filesLabel,BorderLayout.CENTER);footer.add(send,BorderLayout.EAST);main.add(footer,BorderLayout.SOUTH);
-        JPanel pair=Design.card(24);pair.setPreferredSize(new Dimension(320,600));JPanel pc=Design.stack();pc.add(label("Connect a device",27,true));pc.add(Box.createVerticalStrut(8));pc.add(label("Open Receive on your other device.",14,false));pc.add(Box.createVerticalStrut(25));
-        importQr.setHorizontalAlignment(SwingConstants.LEFT);pasteCode.setHorizontalAlignment(SwingConstants.LEFT);importQr.setMaximumSize(new Dimension(Integer.MAX_VALUE,64));pasteCode.setMaximumSize(new Dimension(Integer.MAX_VALUE,64));pc.add(importQr);pc.add(Box.createVerticalStrut(12));pc.add(pasteCode);
-        pc.add(Box.createVerticalStrut(22));JPanel state=Design.card(14);JPanel st=Design.stack();st.add(pairState);st.add(Box.createVerticalStrut(4));st.add(pairDetail);state.add(new JLabel(new Design.Symbol("phone",MINT,30)),BorderLayout.WEST);state.add(st);state.setMaximumSize(new Dimension(Integer.MAX_VALUE,110));pc.add(state);
-        pc.add(Box.createVerticalStrut(25));pc.add(label("LOCAL CONNECTION",11,true));pc.add(Box.createVerticalStrut(6));pc.add(label("Wi-Fi or mobile hotspot.",13,false));pc.add(label("No internet necessary.",13,false));pair.add(pc);
+        JScrollPane list=new JScrollPane(fileRows);list.setBorder(null);list.getViewport().setBackground(PAPER);list.setPreferredSize(new Dimension(0,130));JPanel selected=new JPanel(new BorderLayout());selected.setOpaque(false);selected.add(filesLabel,BorderLayout.NORTH);selected.add(list);body.add(selected,BorderLayout.CENTER);main.add(body);
+        JPanel footer=new JPanel(new BorderLayout(12,0));footer.setOpaque(false);filesLabel.setFont(Design.font(15,false));JButton clearQueue=Design.button("Clear queue","close",false);clearQueue.addActionListener(e->{if(sending!=null){error("Pause sending before clearing the queue.");return;}if(files.isEmpty())return;if(JOptionPane.showConfirmDialog(frame,"Clear pending files from the queue? Your files will not be deleted.","Clear queue",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION){files.clear();queueEntries.clear();syncQueue();updateFiles();}});
+        JPanel bottom=new JPanel(new BorderLayout(10,0));bottom.setOpaque(false);parallelFooter=new JCheckBox("Parallel transfers (experimental)",state.parallel);parallelFooter.setOpaque(false);parallelFooter.setFont(Design.font(14,true));parallelFooter.addActionListener(e->setParallel(parallelFooter.isSelected()));
+        bottom.add(parallelFooter,BorderLayout.WEST);JPanel actions=Design.stack();actions.add(send);actions.add(queueHint);bottom.add(actions,BorderLayout.EAST);bottom.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(1,0,0,0,Design.LINE),new EmptyBorder(12,0,0,0)));outer.add(bottom,BorderLayout.SOUTH);footer.add(clearQueue,BorderLayout.WEST);main.add(footer,BorderLayout.SOUTH);
+        JPanel pair=new JPanel(new BorderLayout());pair.setOpaque(false);pair.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0,1,0,0,Design.LINE),new EmptyBorder(0,18,0,0)));pair.setPreferredSize(new Dimension(352,480));
+        JPanel pc=Design.stack();JPanel nearbyHeading=new JPanel(new BorderLayout(6,0));nearbyHeading.setOpaque(false);nearbyHeading.add(label("Nearby devices",25,true),BorderLayout.CENTER);
+        nearby.setText("Find devices");nearby.setIcon(null);nearby.setForeground(MINT);nearby.setMaximumSize(new Dimension(130,40));nearby.setMinimumSize(new Dimension(90,36));nearby.setBorder(new EmptyBorder(8,10,8,10));nearbyHeading.add(nearby,BorderLayout.EAST);nearbyHeading.setMaximumSize(new Dimension(Integer.MAX_VALUE,46));pc.add(nearbyHeading);
+        pc.add(Box.createVerticalStrut(10));JPanel network=Design.card(10);network.add(nearbyNet);network.setMaximumSize(new Dimension(Integer.MAX_VALUE,45));pc.add(network);pc.add(Box.createVerticalStrut(12));
+        JScrollPane nearbyList=new JScrollPane(nearbyRows);nearbyList.setBorder(null);nearbyList.getViewport().setBackground(PAPER);nearbyList.setPreferredSize(new Dimension(300,123));nearbyList.setMaximumSize(new Dimension(Integer.MAX_VALUE,150));pc.add(nearbyList);updateNearby(Collections.emptyList(),false);
+        pc.add(Box.createVerticalStrut(14));pc.add(new JSeparator());pc.add(Box.createVerticalStrut(14));
+        importQr.setHorizontalAlignment(SwingConstants.CENTER);pasteCode.setHorizontalAlignment(SwingConstants.CENTER);importQr.setMaximumSize(new Dimension(Integer.MAX_VALUE,54));pasteCode.setMaximumSize(new Dimension(Integer.MAX_VALUE,54));pc.add(importQr);pc.add(Box.createVerticalStrut(10));pc.add(pasteCode);
+        pc.add(Box.createVerticalStrut(15));JPanel st=Design.stack();st.add(pairState);st.add(Box.createVerticalStrut(4));st.add(pairDetail);pc.add(st);pair.add(pc);nearby.addActionListener(e->findNearby());
         outer.add(main,BorderLayout.CENTER);outer.add(pair,BorderLayout.EAST);
         pickFiles.addActionListener(e->{JFileChooser c=new JFileChooser();c.setMultiSelectionEnabled(true);if(c.showOpenDialog(frame)==JFileChooser.APPROVE_OPTION)addFiles(Arrays.asList(c.getSelectedFiles()));});
         pasteCode.addActionListener(e->{
@@ -145,141 +226,240 @@ public final class NearDrop {
         }catch(Exception ex){error("Could not read a NearDrop pairing QR. Paste its code instead.");}});
         send.addActionListener(e->sendFiles());updateFiles();return outer;
     }
-    private void setPair(String code){Pairing pairing=Pairing.parse(code);pairInput.setText(pairing.encode());pairState.setText("Device code ready");pairDetail.setText(pairing.host+" · verified when sending");status.setText("Pairing code accepted. Start transfer to connect.");}
+    private void setPair(String code){Pairing pairing=Pairing.parse(code);pairInput.setText(pairing.encode());pairState.setText("Device code ready");pairDetail.setText(pairing.host+" · verified when sending");status.setText("Pairing code accepted. Start transfer to connect.");refreshSendReady();}
+    private static boolean sameName(File a,File b){return a.getName().equalsIgnoreCase(b.getName());}
+    private void persistState(){try{state.save();}catch(IOException e){status.setText("Could not save local state; check device storage.");}}
+    private void syncQueue(){List<LocalState.Entry> q=new ArrayList<>();for(File f:files){LocalState.Entry e=queueEntries.get(f);if(e!=null)q.add(e);}state.setQueue(q);persistState();}
     private void addFiles(Collection<File> candidates){
-        if(sending!=null)return;boolean added=false;
-        for(File f:candidates)if(f.isFile()&&f.canRead()&&!files.contains(f)){files.add(f);added=true;}
-        if(!added){status.setText("No new readable files selected.");return;}nextFile=0;send.setText("Start transfer");updateFiles();
+        if(sending!=null)return;boolean added=false;int duplicateNames=0;
+        for(File f:candidates){
+            if(!f.isFile()||!f.canRead()||files.contains(f)||files.size()>=256)continue;
+            if(files.stream().anyMatch(old->sameName(old,f))){duplicateNames++;continue;}
+            files.add(f);queueEntries.put(f,new LocalState.Entry(f));added=true;
+        }
+        if(added){send.setText("Start transfer");syncQueue();updateFiles();}
+        if(duplicateNames>0)status.setText("Skipped duplicate filenames; rename those files before sending.");
+        else if(!added)status.setText("No new readable files selected (maximum 256).");
     }
     private void updateFiles(){
-        fileRows.removeAll();long total=0;
+        fileRows.removeAll();rowBars.clear();rowCaptions.clear();long total=0;
         if(files.isEmpty()){JLabel hint=label("No files selected. Drop or browse to begin.",14,false);hint.setBorder(new EmptyBorder(18,16,18,16));fileRows.add(hint);}
-        for(File f:files){total+=f.length();JPanel row=new JPanel(new BorderLayout(10,0));row.setBackground(WHITE);row.setBorder(new EmptyBorder(5,12,5,8));
-            JLabel name=new JLabel(f.getName(),new Design.Symbol("file",MINT,28),SwingConstants.LEFT);name.setForeground(INK);name.setFont(Design.font(14,true));name.setToolTipText(f.getAbsolutePath());row.add(name);
-            JPanel end=new JPanel(new FlowLayout(FlowLayout.RIGHT,8,0));end.setOpaque(false);end.add(label(formatBytes(f.length()),13,false));
-            JButton remove=Design.button("","close",false);remove.setToolTipText("Remove "+f.getName());remove.setEnabled(sending==null);remove.addActionListener(e->{if(sending==null){files.remove(f);nextFile=0;send.setText("Start transfer");updateFiles();}});end.add(remove);row.add(end,BorderLayout.EAST);row.setMaximumSize(new Dimension(Integer.MAX_VALUE,56));fileRows.add(row);fileRows.add(new JSeparator());
+        for(File f:files){LocalState.Entry entry=queueEntries.get(f);long size=entry==null?f.length():entry.size;total+=size;JPanel row=new JPanel(new BorderLayout(10,0));row.setBackground(PAPER);row.setBorder(new EmptyBorder(8,12,8,8));
+            JPanel info=Design.stack();JLabel name=new JLabel(f.getName(),new Design.Symbol(f.getName().toLowerCase(Locale.ROOT).matches(".*\\.(png|jpg|jpeg|webp|gif|zip)$")?"image":"file",INK,28),SwingConstants.LEFT);name.setForeground(INK);name.setFont(Design.font(14,true));name.setToolTipText(f.getAbsolutePath());info.add(name);
+            if(sending!=null){JProgressBar bar=new JProgressBar(0,1000);bar.setForeground(MINT);bar.setMaximumSize(new Dimension(Integer.MAX_VALUE,8));bar.setPreferredSize(new Dimension(0,8));JLabel caption=label("Waiting…",11,false);info.add(bar);info.add(caption);rowBars.put(f.getName(),bar);rowCaptions.put(f.getName(),caption);RowState t=tracked.get(f.getName());if(t!=null)setRowProgress(f.getName(),t);}
+            row.add(info);
+            JPanel end=new JPanel(new FlowLayout(FlowLayout.RIGHT,8,0));end.setOpaque(false);end.add(label(formatBytes(size),13,false));
+            JButton remove=Design.button("","close",false);remove.setToolTipText("Remove "+f.getName());remove.setEnabled(sending==null);remove.addActionListener(e->{if(sending==null){files.remove(f);queueEntries.remove(f);syncQueue();send.setText("Start transfer");updateFiles();}});end.add(remove);row.add(end,BorderLayout.EAST);row.setMaximumSize(new Dimension(Integer.MAX_VALUE,sending==null?56:76));fileRows.add(row);fileRows.add(new JSeparator());
         }
-        filesLabel.setText(files.size()+" files · "+formatBytes(total));fileRows.revalidate();fileRows.repaint();
+        filesLabel.setText("Selected files ("+files.size()+")  ·  Total: "+formatBytes(total));filesLabel.setFont(Design.font(15,true));filesLabel.setForeground(INK);fileRows.revalidate();fileRows.repaint();refreshSendReady();
     }
     private void chooseDirectory(){
         if(receiver!=null||busyReceiver){error("Stop receiving before changing the destination.");return;}
         JFileChooser c=new JFileChooser(directory);c.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
-        if(c.showOpenDialog(frame)==JFileChooser.APPROVE_OPTION){directory=c.getSelectedFile();directoryLabel.setText(directory.getAbsolutePath());settingsFolder.setText(directory.getAbsolutePath());}
+        if(c.showOpenDialog(frame)==JFileChooser.APPROVE_OPTION){directory=c.getSelectedFile();directoryLabel.setText(directory.getAbsolutePath());settingsFolder.setText(directory.getAbsolutePath());state.destination=directory;persistState();}
     }
     private JPanel receivePage() {
         JPanel outer=new JPanel(new BorderLayout(8,0));outer.setOpaque(false);
         JPanel main=Design.card(24);main.add(title("Receive files","Ready to receive from nearby devices."),BorderLayout.NORTH);
-        JPanel qrBody=Design.stack();qrBody.add(Box.createVerticalStrut(26));
-        JPanel qrHolder=Design.card(12);qrHolder.setPreferredSize(new Dimension(295,295));qrHolder.setMaximumSize(new Dimension(295,295));
-        qr.setPreferredSize(new Dimension(254,254));qr.setText("<html><center>Start receiving<br>to create a QR code</center></html>");qr.setForeground(MUTED);qr.setFont(Design.font(15,true));qrHolder.add(qr);qrBody.add(qrHolder);qrHolder.setAlignmentX(Component.CENTER_ALIGNMENT);
-        qrBody.add(Box.createVerticalStrut(16));JLabel scan=label("Scan with NearDrop on your sending device",17,true);qrBody.add(scan);scan.setAlignmentX(Component.CENTER_ALIGNMENT);
-        JLabel desc=label("Or copy the temporary pairing code below.",13,false);qrBody.add(desc);desc.setAlignmentX(Component.CENTER_ALIGNMENT);qrBody.add(Box.createVerticalStrut(20));
-        qrBody.add(label("PAIRING CODE",12,true));JScrollPane code=wrap(pairOutput);code.setPreferredSize(new Dimension(0,62));code.setMaximumSize(new Dimension(Integer.MAX_VALUE,62));qrBody.add(code);qrBody.add(Box.createVerticalStrut(8));qrBody.add(copy);copy.setAlignmentX(Component.CENTER_ALIGNMENT);
+        JPanel qrBody=Design.stack();qrBody.add(Box.createVerticalStrut(8));
+        JPanel qrHolder=Design.card(12);qrHolder.setPreferredSize(new Dimension(258,258));qrHolder.setMaximumSize(new Dimension(258,258));
+        qr.setPreferredSize(new Dimension(220,220));qr.setText("<html><center>Start receiving<br>to create a QR code</center></html>");qr.setForeground(MUTED);qr.setFont(Design.font(15,true));qrHolder.add(qr);qrBody.add(qrHolder);qrHolder.setAlignmentX(Component.CENTER_ALIGNMENT);
+        qrBody.add(Box.createVerticalStrut(10));JLabel scan=label("Scan with NearDrop on your sending device",17,true);qrBody.add(scan);scan.setAlignmentX(Component.CENTER_ALIGNMENT);
+        JLabel desc=label("Or copy the temporary pairing code below.",13,false);qrBody.add(desc);desc.setAlignmentX(Component.CENTER_ALIGNMENT);qrBody.add(Box.createVerticalStrut(10));
+        JLabel pairLabel=label("PAIRING CODE",12,true);qrBody.add(pairLabel);pairLabel.setAlignmentX(Component.LEFT_ALIGNMENT);JScrollPane code=wrap(pairOutput);code.setPreferredSize(new Dimension(0,56));code.setMaximumSize(new Dimension(Integer.MAX_VALUE,56));qrBody.add(code);code.setAlignmentX(Component.LEFT_ALIGNMENT);qrBody.add(Box.createVerticalStrut(8));qrBody.add(copy);copy.setAlignmentX(Component.CENTER_ALIGNMENT);
+        qrBody.add(Box.createVerticalStrut(12));qrBody.add(discoveryCode);discoveryCode.setAlignmentX(Component.CENTER_ALIGNMENT);qrBody.add(discoveryStatus);discoveryStatus.setAlignmentX(Component.CENTER_ALIGNMENT);
         main.add(qrBody);JPanel tools=Design.card(24);tools.setPreferredSize(new Dimension(320,600));JPanel list=Design.stack();list.add(label("Receive settings",24,true));list.add(Box.createVerticalStrut(22));list.add(label("NETWORK",12,true));
         list.add(Box.createVerticalStrut(8));addresses.setFont(Design.font(13,false));addresses.setMaximumSize(new Dimension(Integer.MAX_VALUE,46));addresses.setPreferredSize(new Dimension(270,46));list.add(addresses);
         JButton refresh=Design.button("Refresh network","transfer",false);refresh.addActionListener(e->{if(receiver==null&&!busyReceiver)refreshAddresses();});list.add(Box.createVerticalStrut(8));list.add(refresh);
         list.add(Box.createVerticalStrut(25));list.add(label("DESTINATION",12,true));list.add(Box.createVerticalStrut(8));directoryLabel.setFont(Design.font(12,false));list.add(directoryLabel);
         list.add(Box.createVerticalStrut(8));list.add(folder);
         list.add(Box.createVerticalStrut(25));start.setMaximumSize(new Dimension(Integer.MAX_VALUE,52));stop.setMaximumSize(new Dimension(Integer.MAX_VALUE,52));list.add(start);list.add(Box.createVerticalStrut(10));list.add(stop);list.add(Box.createVerticalStrut(24));
-        list.add(label("You approve new incoming files.",13,false));list.add(label("The pairing is temporary.",13,false));tools.add(list);
+        list.add(label("You approve new incoming files.",13,false));list.add(label("Pairing expires; receive progress can survive.",13,false));
+        list.add(Box.createVerticalStrut(12));list.add(label("Incoming files",13,true));JScrollPane incomingScroll=new JScrollPane(incomingRows);
+        incomingScroll.setBorder(BorderFactory.createLineBorder(Design.LINE));incomingScroll.setPreferredSize(new Dimension(265,125));incomingScroll.setMaximumSize(new Dimension(Integer.MAX_VALUE,125));list.add(incomingScroll);
+        rebuildIncoming();tools.add(list);
         outer.add(main,BorderLayout.CENTER);outer.add(tools,BorderLayout.EAST);
         folder.addActionListener(e -> chooseDirectory());
         start.addActionListener(e -> startReceiving());
-        stop.addActionListener(e -> { closeReceiver(); receivingButtons(false); status.setText("Receiving stopped."); });
+        stop.addActionListener(e -> { closeReceiver(); receivingButtons(false); status.setText("Receiving stopped. Verified partial data is retained for secure resume."); });
         copy.addActionListener(e -> {Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(pairOutput.getText()),null);status.setText("Pairing code copied. Share only with your sending device.");});
         return outer;
     }
-    private void sendFiles() {
-        if (sending != null || receiveActive || busyReceiver) { error("Finish the current operation first."); return; }
-        if (files.isEmpty()) { error("Choose at least one file."); return; }
-        final String code = pairInput.getText().trim();
-        final Pairing pair;
-        try { pair = Pairing.parse(code); } catch (Exception e) { error("Enter a valid NearDrop pairing code."); return; }
-        if (!code.equals(previousPair) || nextFile >= files.size()) { previousPair=code; nextFile=0; }
-        List<File> list = new ArrayList<>(files);
-        AtomicBoolean flag = new AtomicBoolean(false); sending=flag;
-        setSending(true); resetProgress();pairState.setText("Connecting…");pairDetail.setText("TLS verification and approval pending.");
-        new Thread(() -> {
-            try {
-                for (; nextFile < list.size(); nextFile++) {
-                    if (flag.get()) throw new InterruptedIOException("Cancelled");
-                    File file=list.get(nextFile);
-                    TransferEngine.send(pair,file,file.getName(),listener(false),flag);
-                    onUi(() -> append("Sent · " + file.getName() + " (receipt confirmed)"));
-                }
-                onUi(() -> { status.setText("All files sent."); send.setText("Send again");pairState.setText("Transfer verified");pairDetail.setText("Receiver confirmed file integrity."); });
-            } catch(Exception e) {
-                onUi(() -> { status.setText(flag.get() ? "Cancelled. Retry can resume verified chunks." :
-                    "Transfer interrupted. Check the other device and retry."); send.setText("Retry / resume");pairState.setText("Connection ended");pairDetail.setText("Retry with the same device code."); });
-            } finally { sending=null; onUi(() -> setSending(false)); }
-        },"neardrop-send").start();
+    private void findNearby(){
+        if(sending!=null||receiveActive||busyReceiver||pairingInProgress){error("Finish the current operation first.");return;}
+        pairingInProgress=true;nearby.setEnabled(false);status.setText("Looking for devices with Receive open…");
+        new Thread(()->{try{List<Discovery.Nearby> devices=Discovery.scan(2000);onUi(()->chooseNearby(devices));}
+            catch(Exception e){onUi(()->{finishPairing();error("Nearby discovery failed. Use QR or manual pairing.");});}
+        },"neardrop-discover").start();
     }
-    private void startReceiving() {
-        if (busyReceiver || receiver != null || sending != null) return;
+    private void finishPairing(){pairingInProgress=false;nearby.setEnabled(sending==null&&!receiveActive);refreshSendReady();}
+    private void chooseNearby(List<Discovery.Nearby> devices){
+        if(!pairingInProgress||sendCloseRequested){finishPairing();return;}
+        finishPairing();updateNearby(devices,true);if(devices.isEmpty())status.setText("No devices found. Open Receive on another device.");return;
+    }
+    private void updateNearby(List<Discovery.Nearby> devices,boolean scanned){
+        nearbyRows.removeAll();if(devices.isEmpty()){JLabel hint=label(scanned?"No devices found. Open Receive.":"Find devices with Receive open.",13,false);hint.setBorder(new EmptyBorder(12,2,12,2));nearbyRows.add(hint);}
+        for(Discovery.Nearby d:devices){JPanel item=new JPanel(new BorderLayout(10,0));item.setOpaque(false);item.setBorder(new EmptyBorder(9,2,9,2));JLabel icon=new JLabel(new Design.Symbol(d.name.toLowerCase(Locale.ROOT).matches(".*(android|phone).*")?"phone":"laptop",INK,28));item.add(icon,BorderLayout.WEST);JPanel words=Design.stack();words.add(label(d.name,15,true));words.add(label(d.host+" · Not yet verified",11,false));item.add(words);JButton pairBtn=Design.button("Pair","send",false);pairBtn.setForeground(MINT);pairBtn.addActionListener(e->pairNearby(d));item.add(pairBtn,BorderLayout.EAST);nearbyRows.add(item);nearbyRows.add(new JSeparator());}
+        nearbyRows.revalidate();nearbyRows.repaint();
+    }
+    private void pairNearby(Discovery.Nearby device){
+        if(sending!=null||receiveActive||busyReceiver||pairingInProgress||sendCloseRequested)return;pairingInProgress=true;nearby.setEnabled(false);
+        String input=JOptionPane.showInputDialog(frame,"Type the 12-digit verification code displayed on the RECEIVER.\nDo not accept a code sent by an unknown device.","Verify receiving device",JOptionPane.QUESTION_MESSAGE);
+        if(input==null){finishPairing();return;}String code=input.trim().replace(" ","").replace("-","").replace("·","").toUpperCase(Locale.ROOT);
+        if(!code.matches("[A-F0-9]{12}")){finishPairing();error("Enter exactly the 12 hexadecimal digits displayed on the receiver.");return;}
+        String request=Discovery.newRequestCode();AtomicBoolean dismissed=new AtomicBoolean();
+        JDialog wait=new JDialog(frame,"Pair with nearby device",false);wait.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        JPanel content=Design.stack();content.setBorder(new EmptyBorder(18,18,18,18));content.add(label("Confirm this code on your receiver",18,true));
+        content.add(Box.createVerticalStrut(8));content.add(label(request,32,true));content.add(Box.createVerticalStrut(8));content.add(label("Waiting for explicit approval…",14,false));
+        JButton abort=Design.button("Cancel pairing","close",false);content.add(Box.createVerticalStrut(12));content.add(abort);
+        Runnable cancelPair=()->{dismissed.set(true);wait.dispose();finishPairing();status.setText("Pairing cancelled.");};
+        abort.addActionListener(e->cancelPair.run());wait.addWindowListener(new WindowAdapter(){@Override public void windowClosing(WindowEvent event){cancelPair.run();}});
+        wait.setContentPane(content);wait.pack();wait.setLocationRelativeTo(frame);wait.setVisible(true);
+        new Thread(()->{
+            try{Pairing p=Discovery.connect(device,code,"NearDrop Windows",request,dismissed);
+                onUi(()->{wait.dispose();if(!dismissed.get()){finishPairing();setPair(p.encode());pairState.setText("Nearby device paired");pairDetail.setText("Receiver approved this verified device.");}});
+            }catch(Exception e){onUi(()->{wait.dispose();if(!dismissed.get()){finishPairing();status.setText("Pairing not completed.");error("Could not verify or pair. Check receiver code and approval.");}});}
+        },"neardrop-pair").start();
+    }
+    private final AtomicBoolean pairingPrompt=new AtomicBoolean();
+    private boolean approvePair(String senderName,String senderHost,String requestCode){
+        if(!pairingPrompt.compareAndSet(false,true))return false;
+        java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+        AtomicBoolean approved=new AtomicBoolean(),expired=new AtomicBoolean();
+        onUi(()->{
+            if(expired.get()||receiver==null||sendCloseRequested){latch.countDown();return;}
+            JOptionPane pane=new JOptionPane("Pairing request from "+senderName+" ("+senderHost+").\n"+
+                "Match the code on your sender: "+requestCode+"\nOnly approve if both devices show the same code.",JOptionPane.QUESTION_MESSAGE,JOptionPane.YES_NO_OPTION);
+            JDialog dialog=pane.createDialog(frame,"Verify nearby sender");
+            javax.swing.Timer timer=new javax.swing.Timer(24000,e->dialog.dispose());timer.setRepeats(false);timer.start();
+            dialog.setVisible(true);timer.stop();dialog.dispose();
+            approved.set(!expired.get()&&receiver!=null&&Integer.valueOf(JOptionPane.YES_OPTION).equals(pane.getValue()));latch.countDown();
+        });
+        try{if(!latch.await(27,java.util.concurrent.TimeUnit.SECONDS)){expired.set(true);return false;}return approved.get();}
+        catch(InterruptedException e){Thread.currentThread().interrupt();return false;}
+        finally{pairingPrompt.set(false);}
+    }
+    private void sendFiles(){
+        if(sending!=null||receiveActive||busyReceiver||pairingInProgress||sendCloseRequested){error("Finish the current operation first.");return;}
+        if(files.isEmpty()){error("Choose at least one file.");return;}
+        final Pairing pair;try{pair=Pairing.parse(pairInput.getText().trim());}catch(Exception e){error("Find a nearby device, import a QR or paste a fresh pairing code.");return;}
+        for(File f:files){LocalState.Entry entry=queueEntries.get(f);if(entry==null||!entry.valid()){error("The source changed: "+f.getName()+". Remove it and select the current file before sending.");return;}}
+        List<TransferEngine.SendFile> list=new ArrayList<>();for(File f:files)list.add(new TransferEngine.SendFile(f,f.getName()));
+        AtomicBoolean flag=new AtomicBoolean(false);sending=flag;resetProgress();
+        for(File f:files)tracked.put(f.getName(),new RowState(queueEntries.get(f).size));
+        setSending(true);rebuildIncoming();pairState.setText("Connecting…");pairDetail.setText("TLS verification and approval pending.");
+        final int streams=state.parallel?3:1;
+        sendThread=new Thread(()->{
+            try{TransferEngine.sendBatch(pair,list,listener(false),flag,streams);
+                onUi(()->{finishSending();status.setText("All files verified by receiver.");send.setText("Start transfer");pairState.setText("Transfer verified");pairDetail.setText("Receiver confirmed file integrity.");});
+            }catch(Exception e){onUi(()->{finishSending();status.setText(flag.get()?"Paused. Your pending queue is saved.":"Transfer interrupted. Pair again if needed and resume the queue.");send.setText("Retry / resume");pairState.setText("Connection ended");pairDetail.setText("Pending files retained; fresh pairing may be needed.");});}
+        },"neardrop-send");sendThread.start();
+    }
+    private void finishSending(){sending=null;sendThread=null;syncQueue();setSending(false);}
+    private void startReceiving(){
+        if(busyReceiver||receiver!=null||sending!=null||pairingInProgress||sendCloseRequested)return;
         NetworkChoice picked=(NetworkChoice)addresses.getSelectedItem();
-        if(picked==null){ error("Connect to Wi-Fi or a hotspot and refresh the network list."); return; }
-        if (!directory.exists() && !directory.mkdirs()) { error("Cannot create destination folder."); return; }
-        if (!directory.isDirectory() || !directory.canWrite()) { error("Choose a writable folder."); return; }
-        busyReceiver=true; send.setEnabled(false); start.setEnabled(false); folder.setEnabled(false); addresses.setEnabled(false);
-        new Thread(() -> {
-            try {
+        if(picked==null){error("Connect to Wi-Fi or a hotspot and refresh the network list.");return;}
+        if(!directory.exists()&&!directory.mkdirs()){error("Cannot create destination folder.");return;}
+        if(!directory.isDirectory()||!directory.canWrite()){error("Choose a writable folder.");return;}
+        busyReceiver=true;send.setEnabled(false);start.setEnabled(false);folder.setEnabled(false);addresses.setEnabled(false);nearby.setEnabled(false);
+        new Thread(()->{
+            try{
                 TransferEngine.Receiver r=TransferEngine.listen(picked.address,directory,listener(true));
-                String code=r.pairing().encode();
-                ImageIcon icon;
-                try { icon=qrImage(code); } catch(Exception e) { icon=null; }
-                receiver=r;
-                ImageIcon image=icon;
-                onUi(() -> { busyReceiver=false; receivingButtons(true); pairOutput.setText(code);
-                    qr.setText(image==null ? "Copy the pairing code below" : ""); qr.setIcon(image);
-                    status.setText("Ready to receive. Accept incoming files when prompted."); });
-            } catch (Exception e) {
-                onUi(() -> { busyReceiver=false; receivingButtons(false); error("Could not start receiving. Check your local network."); });
-            }
+                if(sendCloseRequested){r.close();return;}receiver=r;
+                String code=r.pairing().encode();ImageIcon icon;try{icon=qrImage(code);}catch(Exception e){icon=null;}
+                String nearbyCode=null;try{advert=Discovery.advertise(r.pairing(),"NearDrop Windows",this::approvePair);nearbyCode=advert.verificationCode();}
+                catch(Exception e){/* QR/manual pairing still available. */}
+                ImageIcon image=icon;String nc=nearbyCode;
+                onUi(()->{if(receiver!=r)return;busyReceiver=false;receivingButtons(true);pairOutput.setText(code);
+                    qr.setText(image==null?"Copy the pairing code below":"");qr.setIcon(image);
+                    discoveryCode.setText(nc==null?"Nearby discovery unavailable":"Nearby code: "+nc);
+                    discoveryStatus.setText(nc==null?"Use QR or copy pairing code.":"Enter this code on sender; verify its request code.");
+                    status.setText("Ready to receive. Approve incoming files before transfer.");});
+            }catch(Exception e){onUi(()->{busyReceiver=false;closeReceiver();receivingButtons(false);error("Could not start receiving. Check local network and receive folder.");});}
         },"neardrop-listen").start();
     }
-    private void closeReceiver() {
-        TransferEngine.Receiver r=receiver; receiver=null;
-        if(r!=null) try{r.close();} catch(Exception ignored){}
+    private void closeReceiver(){
+        Discovery.Advertiser a=advert;advert=null;if(a!=null)try{a.close();}catch(Exception ignored){}
+        TransferEngine.Receiver r=receiver;receiver=null;if(r!=null)try{r.close();}catch(Exception ignored){}
     }
-    private void receivingButtons(boolean active) {
-        receiveActive=active; stop.setEnabled(active); copy.setEnabled(active); start.setEnabled(!active);
-        folder.setEnabled(!active); addresses.setEnabled(!active); send.setEnabled(!active && sending==null);
-        if(!active){ qr.setIcon(null); qr.setText("<html><center>Start receiving<br>to create a QR code</center></html>"); pairOutput.setText(""); }
+    private void receivingButtons(boolean active){
+        receiveActive=active;stop.setEnabled(active);copy.setEnabled(active);start.setEnabled(!active&&!pairingInProgress);
+        folder.setEnabled(!active);addresses.setEnabled(!active);refreshSendReady();nearby.setEnabled(!active&&sending==null&&!pairingInProgress);
+        if(!active){qr.setIcon(null);qr.setText("<html><center>Start receiving<br>to create a QR code</center></html>");pairOutput.setText("");discoveryCode.setText("Start Receive to get a discovery code.");discoveryStatus.setText("Visible only while receiving.");}
     }
-    private void setSending(boolean active){ send.setEnabled(!active && !receiveActive); pickFiles.setEnabled(!active);
-        pairInput.setEditable(!active); importQr.setEnabled(!active);pasteCode.setEnabled(!active);updateFiles(); cancel.setEnabled(active); start.setEnabled(!active && !receiveActive); }
-    private TransferEngine.Listener listener(boolean incoming) {
+    private void setParallel(boolean enabled){state.parallel=enabled;if(parallelFooter!=null)parallelFooter.setSelected(enabled);if(parallelSettings!=null)parallelSettings.setSelected(enabled);persistState();}
+    private void refreshSendReady(){boolean paired=!pairInput.getText().isEmpty();boolean ready=!files.isEmpty()&&paired&&sending==null&&!receiveActive&&!busyReceiver&&!pairingInProgress;send.setEnabled(ready);queueHint.setText(!paired?"Pair with a device to start":files.isEmpty()?"Choose files to send":"Ready to transfer");}
+    private void setSending(boolean active){
+        refreshSendReady();pickFiles.setEnabled(!active);nearby.setEnabled(!active&&!receiveActive&&!pairingInProgress);
+        pairInput.setEditable(!active);importQr.setEnabled(!active);pasteCode.setEnabled(!active);updateFiles();cancel.setEnabled(active);start.setEnabled(!active&&!receiveActive);
+    }
+    private boolean approveFiles(List<String> descriptions,List<String> names,List<Long> sizes){
+        final AtomicBoolean accepted=new AtomicBoolean();
+        Runnable ask=()->{
+            if(receiver==null&&!busyReceiver)return;
+            DefaultListModel<String> model=new DefaultListModel<>();for(String d:descriptions)model.addElement(d);
+            JList<String> filesView=new JList<>(model);filesView.setFont(Design.font(13,false));filesView.setVisibleRowCount(Math.min(8,descriptions.size()));
+            JScrollPane sc=new JScrollPane(filesView);sc.setPreferredSize(new Dimension(520,Math.max(70,Math.min(180,descriptions.size()*24+12))));
+            JPanel panel=Design.stack();panel.add(label("Receive exactly "+descriptions.size()+" listed file(s)?",17,true));
+            panel.add(label("Destination: "+directory.getAbsolutePath(),13,false));panel.add(Box.createVerticalStrut(8));panel.add(sc);
+            panel.add(Box.createVerticalStrut(8));panel.add(label("Matching interrupted files can resume from verified data.",13,false));
+            accepted.set(JOptionPane.showConfirmDialog(frame,panel,"Incoming transfer approval",JOptionPane.YES_NO_OPTION,JOptionPane.QUESTION_MESSAGE)==JOptionPane.YES_OPTION);
+            if(accepted.get()&&(receiver!=null||busyReceiver)){resetProgress();for(int i=0;i<names.size();i++)tracked.put(names.get(i),new RowState(sizes.get(i)));go("receive");rebuildIncoming();status.setText("Accepted · "+names.size()+" exact file(s)");}
+            else accepted.set(false);
+        };
+        try{if(SwingUtilities.isEventDispatchThread())ask.run();else SwingUtilities.invokeAndWait(ask);}catch(Exception ignored){return false;}
+        return accepted.get();
+    }
+    private TransferEngine.Listener listener(boolean incoming){
         return new TransferEngine.Listener(){
-            public boolean accept(String name,long bytes) {
-                if(!incoming)return true;
-                final AtomicBoolean accepted=new AtomicBoolean();
-                Runnable ask = () -> { if(receiver!=null || busyReceiver) {
-                    accepted.set(JOptionPane.showConfirmDialog(frame,
-                        "Receive "+name+" ("+formatBytes(bytes)+") into "+directory+"?",
-                        "Incoming file",JOptionPane.YES_NO_OPTION,JOptionPane.QUESTION_MESSAGE)==JOptionPane.YES_OPTION);
-                    if(accepted.get()){resetProgress();go("receive");status.setText("Accepted · "+name);}
-                }};
-                try { if(SwingUtilities.isEventDispatchThread()) ask.run(); else SwingUtilities.invokeAndWait(ask); }
-                catch(Exception ignored){ return false; }
-                return accepted.get();
+            public boolean accept(String name,long bytes){return !incoming||approveFiles(Collections.singletonList(name+"  ·  "+formatBytes(bytes)),Collections.singletonList(name),Collections.singletonList(bytes));}
+            public boolean acceptBatch(List<TransferEngine.Offer> offers){
+                if(!incoming)return true;List<String> desc=new ArrayList<>(),names=new ArrayList<>();List<Long> sizes=new ArrayList<>();
+                for(TransferEngine.Offer offer:offers){names.add(offer.name);sizes.add(offer.bytes);desc.add(offer.name+"  ·  "+formatBytes(offer.bytes)+"  ·  "+offer.sha256.substring(0,12));}
+                return approveFiles(desc,names,sizes);
             }
-            public void progress(String name,long done,long total){ onUi(() -> displayProgress(name,done,total)); }
-            public void completed(String name,File file){ if(incoming)onUi(() -> append("Received · "+name+" → "+file.getAbsolutePath())); }
-            public void status(String message){ onUi(() -> {status.setText(message); if(incoming && message.startsWith("Pairing expired")){ receiver=null; receivingButtons(false); }}); }
+            public void progress(String name,long done,long total){onUi(()->displayProgress(name,done,total));}
+            public void completed(String name,File file){onUi(()->{
+                RowState t=tracked.computeIfAbsent(name,k->new RowState(file.length()));t.confirmed=true;t.done=t.total;
+                if(incoming)record("Received",name,file.length(),file);
+                else{
+                    File queued=files.stream().filter(f->f.getName().equals(name)).findFirst().orElse(null);
+                    if(queued!=null){LocalState.Entry e=queueEntries.remove(queued);files.remove(queued);state.record("Sent",name,e==null?queued.length():e.size,queued);syncQueue();reloadHistory();updateFiles();}
+                }
+                displayProgress(name,t.total,t.total);
+            });}
+            public void status(String message){onUi(()->{status.setText(message);if(incoming&&message.startsWith("Pairing expired")){closeReceiver();receivingButtons(false);}});}
         };
     }
-    private void resetProgress(){ progress.setValue(0); currentFile="";lastBytes=0;lastTime=0;speed.setText("Preparing…"); }
-    private void displayProgress(String name,long done,long total){
-        long now=System.nanoTime();
-        if(!name.equals(currentFile) || done<lastBytes) { currentFile=name;lastTime=now;lastBytes=done; }
-        if(total>0) progress.setValue((int)Math.min(1000,done*1000.0/total)); else if(done==total)progress.setValue(1000);
-        if(now-lastTime>300_000_000L || done==total) {
-            double rate=(done-lastBytes)*1e9/Math.max(1,now-lastTime);
-            speed.setText(name+" · "+formatBytes(done)+" / "+formatBytes(total)+" · "+formatBytes((long)rate)+"/s");
-            lastBytes=done;lastTime=now;
+    private void resetProgress(){if(progressControls!=null)progressControls.setVisible(true);tracked.clear();rebuildIncoming();progress.setValue(0);lastBytes=0;lastTime=0;speed.setText("Preparing…");}
+    private void rebuildIncoming(){
+        incomingRows.removeAll();incomingBars.clear();incomingCaptions.clear();
+        if(tracked.isEmpty()||sending!=null)incomingRows.add(label("No approved incoming files.",12,false));
+        else for(Map.Entry<String,RowState> entry:tracked.entrySet()){
+            JPanel item=Design.stack();item.setBorder(new EmptyBorder(4,6,4,6));item.add(label(entry.getKey(),12,true));
+            JProgressBar bar=new JProgressBar(0,1000);bar.setForeground(MINT);bar.setMaximumSize(new Dimension(Integer.MAX_VALUE,8));JLabel caption=label("Waiting…",11,false);
+            item.add(bar);item.add(caption);incomingRows.add(item);incomingBars.put(entry.getKey(),bar);incomingCaptions.put(entry.getKey(),caption);setRowProgress(entry.getKey(),entry.getValue());
         }
+        incomingRows.revalidate();incomingRows.repaint();
     }
-    private void append(String text){ receipt.append(text+"\n");receipt.setCaretPosition(receipt.getDocument().getLength()); }
+    private void setRowProgress(String name,RowState t){updateBar(rowBars.get(name),rowCaptions.get(name),t);updateBar(incomingBars.get(name),incomingCaptions.get(name),t);}
+    private void updateBar(JProgressBar bar,JLabel caption,RowState t){
+        if(bar!=null)bar.setValue(t.confirmed?1000:t.total>0?(int)Math.min(999,t.done*1000.0/t.total):0);
+        if(caption!=null)caption.setText(t.confirmed?"Verified":t.done>=t.total?"Verifying…":formatBytes(t.done)+" / "+formatBytes(t.total));
+    }
+    private void displayProgress(String name,long done,long total){
+        RowState t=tracked.computeIfAbsent(name,k->new RowState(total));if(receiveActive&&!incomingBars.containsKey(name))rebuildIncoming();t.total=total;t.done=Math.max(0,Math.min(done,total));setRowProgress(name,t);
+        long combined=0,all=0;int finished=0;for(RowState r:tracked.values()){combined+=r.done;all+=r.total;if(r.confirmed)finished++;}
+        int fraction=all>0?(int)Math.min(1000,combined*1000.0/all):0;
+        progress.setValue(finished==tracked.size()&&!tracked.isEmpty()?1000:Math.min(999,fraction));
+        long now=System.nanoTime();if(lastTime==0||combined<lastBytes){lastTime=now;lastBytes=combined;}
+        if(now-lastTime>300_000_000L||done==total){
+            double rate=(combined-lastBytes)*1e9/Math.max(1,now-lastTime);
+            speed.setText(finished+"/"+tracked.size()+" verified · "+formatBytes(combined)+" / "+formatBytes(all)+" · "+formatBytes((long)rate)+"/s");lastBytes=combined;lastTime=now;
+        }else speed.setText(finished+"/"+tracked.size()+" verified · "+formatBytes(combined)+" / "+formatBytes(all));
+    }
+    private void record(String direction,String name,long bytes,File file){state.record(direction,name,bytes,file);persistState();reloadHistory();}
     private void refreshAddresses(){
         addresses.removeAllItems();
         List<NetworkChoice> all=new ArrayList<>();
@@ -294,7 +474,7 @@ public final class NearDrop {
         }catch(SocketException ignored){}
         all.sort(Comparator.comparing((NetworkChoice n)->!n.address.isSiteLocalAddress()).thenComparing(n->n.name));
         for(NetworkChoice n:all)addresses.addItem(n);
-        networkStatus.setText(all.isEmpty()?"○  No local network":"●  Local network available");networkStatus.setForeground(all.isEmpty()?MUTED:MINT);if(all.isEmpty())status.setText("Connect Wi-Fi or hotspot to receive files.");
+        networkStatus.setText(all.isEmpty()?"○  No local network":"●  Local network available");nearbyNet.setText(all.isEmpty()?"Connect Wi-Fi or hotspot":"Connected to local network");networkStatus.setForeground(all.isEmpty()?MUTED:MINT);if(all.isEmpty())status.setText("Connect Wi-Fi or hotspot to receive files.");
     }
     static ImageIcon qrImage(String code)throws WriterException{
         Map<EncodeHintType,Object> hints=new EnumMap<>(EncodeHintType.class);
@@ -338,7 +518,7 @@ public final class NearDrop {
         java.nio.file.Files.write(f1.toPath(),new byte[12]);java.nio.file.Files.write(f2.toPath(),new byte[29]);
         try {
             SwingUtilities.invokeAndWait(()->{
-                setupTheme();NearDrop ui=new NearDrop(true);
+                setupTheme(false);NearDrop ui=new NearDrop(true,loadState(true));
                 ui.go("send");ui.addFiles(Arrays.asList(f1,f2,f1,temp));
                 if(ui.files.size()!=2||!ui.filesLabel.getText().contains("41 B"))throw new AssertionError("Multiple file selection");
                 int before=ui.fileRows.getComponentCount();
@@ -348,22 +528,46 @@ public final class NearDrop {
                 ui.setPair(code);if(!ui.pairInput.getText().equals(code)||ui.pairState.getText().contains("Secure"))throw new AssertionError("Pair state must not claim a live secure session");
                 ui.rootPanel.setSize(960,650);layoutAll(ui.rootPanel);
                 for(String tab:ui.navItems.keySet()){ui.navItems.get(tab).doClick(0);if(!ui.navItems.get(tab).isSelected())throw new AssertionError("Navigation "+tab);layoutAll(ui.rootPanel);}
-                ui.displayProgress("alpha.txt",6,12);if(ui.progress.getValue()!=500)throw new AssertionError("File progress");
-                ui.displayProgress("alpha.txt",12,12);if(ui.progress.getValue()!=1000)throw new AssertionError("File completion display");
+                ui.resetProgress();ui.displayProgress("alpha.txt",6,12);if(ui.progress.getValue()!=500)throw new AssertionError("File progress");
+                ui.displayProgress("alpha.txt",12,12);if(ui.progress.getValue()!=999)throw new AssertionError("Do not show 100% until confirmed");
+                ui.tracked.get("alpha.txt").confirmed=true;ui.displayProgress("alpha.txt",12,12);if(ui.progress.getValue()!=1000)throw new AssertionError("File completion display");
+                ui.changeTheme(true);if(!Design.dark||ui.rootPanel.getBackground().equals(Color.WHITE))throw new AssertionError("Dark mode");
+                ui.changeTheme(false);if(Design.dark)throw new AssertionError("Light mode");
+                ui.tracked.clear();ui.tracked.put("alpha.txt",new RowState(12));ui.tracked.put("beta.txt",new RowState(28));
+                ui.displayProgress("alpha.txt",6,12);ui.displayProgress("beta.txt",14,28);if(ui.progress.getValue()!=500)throw new AssertionError("Parallel aggregate progress");
             });
+            File localFile=new File(temp,"state.properties");LocalState stored=LocalState.load(localFile);
+            stored.dark=true;stored.parallel=true;stored.setQueue(Collections.singletonList(new LocalState.Entry(f1)));stored.record("Received","beta.txt",29,f2);stored.save();
+            LocalState restored=LocalState.load(localFile);
+            if(!restored.dark||!restored.parallel||restored.queue.size()!=1||restored.history.size()!=1||!restored.queue.get(0).file.equals(f1))throw new AssertionError("Persistent local state");
+            java.nio.file.Files.write(f1.toPath(),new byte[99]);if(!LocalState.load(localFile).queue.isEmpty())throw new AssertionError("Changed file should not silently resume");
+            localFile.delete();
         } finally {f1.delete();f2.delete();temp.delete();}
     }
-    private static void setupTheme(){
+    private static void setupTheme(boolean dark){
+        Design.palette(dark);INK=Design.INK;MUTED=Design.MUTED;PAPER=Design.CREAM;WHITE=Design.WHITE;MINT=Design.TEAL;LIGHT=Design.MINT;
         UIManager.put("Panel.background",PAPER);UIManager.put("Label.foreground",INK);
-        UIManager.put("Button.focus",MINT);UIManager.put("ProgressBar.background",LIGHT);
-        UIManager.put("TextArea.caretForeground",INK);UIManager.put("TextArea.background",WHITE);
-        UIManager.put("ComboBox.background",WHITE);UIManager.put("ComboBox.foreground",INK);
+        UIManager.put("Button.focus",MINT);UIManager.put("Button.foreground",INK);UIManager.put("ProgressBar.background",LIGHT);
+        UIManager.put("CheckBox.foreground",INK);UIManager.put("CheckBox.background",PAPER);
+        UIManager.put("TextArea.caretForeground",INK);UIManager.put("TextArea.background",WHITE);UIManager.put("TextArea.foreground",INK);
+        UIManager.put("TextField.background",WHITE);UIManager.put("TextField.foreground",INK);UIManager.put("TextField.caretForeground",INK);
+        UIManager.put("List.background",WHITE);UIManager.put("List.foreground",INK);UIManager.put("List.selectionBackground",LIGHT);UIManager.put("List.selectionForeground",INK);
+        UIManager.put("ComboBox.background",WHITE);UIManager.put("ComboBox.foreground",INK);UIManager.put("ComboBox.selectionForeground",INK);UIManager.put("ComboBox.selectionBackground",LIGHT);
+        UIManager.put("OptionPane.background",PAPER);UIManager.put("OptionPane.messageForeground",INK);
+        UIManager.put("ProgressBar.selectionForeground",INK);UIManager.put("ProgressBar.selectionBackground",INK);
+    }
+    private void changeTheme(boolean dark){
+        Color[] previous=Design.colors();setupTheme(dark);SwingUtilities.updateComponentTreeUI(rootPanel);
+        Design.recolor(rootPanel,previous);for(JButton n:navItems.values())if(n.isSelected()){n.setForeground(Color.WHITE);if(n.getIcon() instanceof Design.Symbol){Design.Symbol sym=(Design.Symbol)n.getIcon();n.setIcon(new Design.Symbol(sym.type,Color.WHITE,sym.size));}}rootPanel.repaint();updateFiles();rebuildIncoming();
+    }
+    private static LocalState loadState(boolean preview){
+        try{return LocalState.load(preview);}catch(IOException e){try{LocalState state=LocalState.load((File)null);state.warning="Local saved state could not be read.";return state;}catch(IOException impossible){throw new IllegalStateException(impossible);}}
     }
     public static void main(String[] args){
         if(args.length==2 && args[0].equals("--render-preview")){
-            SwingUtilities.invokeLater(() -> { try { setupTheme();NearDrop ui=new NearDrop(true);
+            SwingUtilities.invokeLater(() -> { try { setupTheme(false);NearDrop ui=new NearDrop(true,loadState(true));
                 File folder=new File(args[1]);folder.mkdirs();ui.snapshot("send",new File(folder,"desktop-send.png"));
-                ui.snapshot("receive",new File(folder,"desktop-receive.png"));ui.snapshot("home",new File(folder,"desktop-home.png"));ui.snapshot("transfers",new File(folder,"desktop-transfers.png"));ui.snapshot("settings",new File(folder,"desktop-settings.png"));System.exit(0);
+                ui.snapshot("receive",new File(folder,"desktop-receive.png"));ui.snapshot("home",new File(folder,"desktop-home.png"));ui.snapshot("transfers",new File(folder,"desktop-transfers.png"));ui.snapshot("settings",new File(folder,"desktop-settings.png"));ui.changeTheme(true);ui.snapshot("send",new File(folder,"desktop-send-dark.png"));ui.snapshot("settings",new File(folder,"desktop-settings-dark.png"));System.exit(0);
             }catch(Exception e){e.printStackTrace();System.exit(1);} }); return;
         }
         if(args.length==1 && args[0].equals("--self-test")){
@@ -374,9 +578,9 @@ public final class NearDrop {
                 String read=new com.google.zxing.qrcode.QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(image.getWidth(),image.getHeight(),rgb)))).getText();
                 if(!code.equals(read))throw new AssertionError("QR mismatch: "+read.length()); if(!code.equals(Pairing.parse(read).encode()))throw new AssertionError("QR mismatch");
                 if(!formatBytes(1048576).equals("1.0 MB"))throw new AssertionError("Bytes formatting");
-                uiTest();System.out.println("Desktop self-test: QR encoding/decoding, pairing validation, multi-file/duplicate handling, sidebar navigation and progress passed"); System.exit(0);
+                uiTest();System.out.println("Desktop self-test: QR encoding/decoding, pairing validation, multi-file/duplicate handling, sidebar navigation, verified/parallel progress, persistence and dark mode passed"); System.exit(0);
             } catch(Exception e){ e.printStackTrace();System.exit(1); }
         }
-        SwingUtilities.invokeLater(() -> {setupTheme();new NearDrop(false);});
+        SwingUtilities.invokeLater(() -> {LocalState state=loadState(false);setupTheme(state.dark);new NearDrop(false,state);});
     }
 }

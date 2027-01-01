@@ -4,7 +4,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JDK="${JDK_HOME:-$ROOT/tools/jdk}"
 BUILD="$ROOT/desktop/build"
 CLASSES="$BUILD/classes"
-OUT="$BUILD/NearDrop-0.2.0-Windows-x64"
+OUT="$BUILD/NearDrop-0.3.0-Windows-x64"
 mkdir -p "$BUILD"
 if [[ ! -s "$ROOT/shared/src/main/resources/neardrop-core.wasm" ]]; then
   echo "Missing compiled Blood WASM: build the shared project first." >&2
@@ -32,5 +32,13 @@ if [[ -s "$BUILD/runtime.zip" && -s "$BUILD/runtime-sha256" ]]; then
   mv "$RUNTIME" "$OUT/runtime"
   cp "$BUILD/runtime-url" "$OUT/runtime-source-url.txt"
   cp "$BUILD/runtime-sha256" "$OUT/runtime-source-sha256.txt"
+elif [[ -f "$BUILD/reused-runtime/bin/javaw.exe" ]]; then
+  # Runtime byte-for-byte from the verified v0.2 release. Prefer it before network retrieval.
+  cp -a "$BUILD/reused-runtime" "$OUT/runtime"
+  if [[ -f "$BUILD/runtime-source-url.txt" ]]; then cp "$BUILD/runtime-source-url.txt" "$OUT/runtime-source-url.txt"; fi
+  if [[ -f "$BUILD/runtime-source-sha256.txt" ]]; then cp "$BUILD/runtime-source-sha256.txt" "$OUT/runtime-source-sha256.txt"; fi
+else
+  echo "Windows x64 runtime not restored; aborting portable build" >&2
+  exit 1
 fi
-(cd "$BUILD" && rm -f NearDrop-0.2.0-Windows-x64.zip && zip -q -r NearDrop-0.2.0-Windows-x64.zip NearDrop-0.2.0-Windows-x64)
+(cd "$BUILD" && rm -f NearDrop-0.3.0-Windows-x64.zip && zip -q -r NearDrop-0.3.0-Windows-x64.zip NearDrop-0.3.0-Windows-x64)

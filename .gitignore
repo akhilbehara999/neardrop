@@ -1,11 +1,8 @@
-# Generated artifacts, dependencies and secrets
 tools/
 libs/
-**/build/
-!shared/build/
-shared/build/*
-!shared/build/include/
-!shared/build/native/
+android/build/
+desktop/build/
+shared/build/classes/
 **/*.class
 **/*.apk
 **/*.idsig
