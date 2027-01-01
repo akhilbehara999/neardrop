@@ -15,11 +15,11 @@ import javax.net.ssl.*;
 /**
  * Local-only, explicitly enabled Nearby discovery for NearDrop. Discovery datagrams
  * are UNTRUSTED hints, and never contain the transfer session token, the transfer
- * endpoint, or a transfer pairing payload. A user must type the receiver's displayed
- * verification code before a pinned TLS pairing exchange may even be attempted.
+ * endpoint, PIN or pairing payload. Six-digit pairing authenticates the pinned TLS
+ * endpoint with J-PAKE. Legacy fingerprint and saved identity checks remain separate.
  * The receiver then explicitly approves that individual sender request after
  * comparing the sender's fresh request code. Only that TLS channel may return a
- * temporary transfer pairing. QR/manual pairing remains independent of discovery.
+ * temporary transfer pairing. QR pairing remains independent of discovery.
  *
  * Network: IPv4 UDP broadcast query / unicast reply plus a temporary TLS socket on
  * the selected private address. No DNS lookup of remote names or Internet services.
@@ -32,10 +32,22 @@ public final class Discovery {
     private static final long REPLY_INTERVAL_NS = TimeUnit.MILLISECONDS.toNanos(500);
     private static final String QUERY = "ND-D1|FIND|", REPLY = "ND-D1|HERE|", MAGIC = "ND-D1-PAIR";
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final int CAST_PORT = 44838;
+    private static final String PIN_MAGIC = "ND-D2-PIN";
+
+    public static String sixDigits() {
+        return String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1000000));
+    }
+
+    static Advertiser castViewer(Pairing pairing) throws Exception {
+        // CastSession still requires explicit viewer approval before any frames.
+        return new Advertiser(pairing, "NearDrop Cast", (name,host,request)->true, null, true);
+    }
+
     private Discovery() {}
 
     /** UI callback, invoked on a bounded worker, not the UI thread. Do not approve
-     * based on a device name. Display requestCode (8 digits), have the receiver
+     * based on a device name. Display requestCode (six digits, eight on older builds), have the receiver
      * compare it with the sender's screen, and require an explicit approval tap.
      * Return false on timeout, stop, denial or interruption. */
     public interface Approval {
@@ -77,6 +89,10 @@ public final class Discovery {
 
     public static final class Advertiser implements AutoCloseable {
         private final Pairing pairing;
+        private final boolean cast;
+        private final String pin = sixDigits();
+        private int failures;
+        public String pin() { return pin; }
         private final Approval approval;
         private final String fingerprint, deviceName;
         private final InetAddress boundAddress;
@@ -93,6 +109,11 @@ public final class Discovery {
         private volatile Future<Boolean> activeApproval;
 
         private Advertiser(Pairing pairing, String name, Approval approval, File privateIdentityDir) throws Exception {
+            this(pairing,name,approval,privateIdentityDir,false);
+        }
+
+        private Advertiser(Pairing pairing,String name,Approval approval,File privateIdentityDir,boolean cast) throws Exception {
+            this.cast = cast;
             this.pairing = pairing;
             this.approval = approval;
             this.deviceName = name;
@@ -113,7 +134,7 @@ public final class Discovery {
                 // on which the temporary TLS and transfer endpoints are listening.
                 rx = new DatagramSocket(null);
                 rx.setReuseAddress(false);
-                rx.bind(new InetSocketAddress(UDP_PORT));
+                rx.bind(new InetSocketAddress(cast ? CAST_PORT : UDP_PORT));
                 rx.setSoTimeout(500);
                 tx = new DatagramSocket(new InetSocketAddress(local, 0));
             } catch (Exception e) {
@@ -196,6 +217,7 @@ public final class Discovery {
                         if (!isActive() || !sameSubnet(boundAddress, socket.getInetAddress(), networkPrefix)) continue;
                         long now = System.nanoTime();
                         if (now - windowStart >= TimeUnit.MINUTES.toNanos(1)) {
+                            failures=0;
                             attempts.clear();
                             totalAttempts = 0;
                             windowStart = now;
@@ -224,7 +246,13 @@ public final class Discovery {
         private void handleRequest(SSLSocket socket, String host) throws IOException {
             DataInputStream in = new DataInputStream(socket.getInputStream());
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
-            if (!MAGIC.equals(readText(in, 24))) return;
+            String protocol = readText(in, 24);
+            if (PIN_MAGIC.equals(protocol)) {
+                if (failures >= 5) return;
+                failures++;
+                PinExchange.verify(in,out,true,pin,fingerprint,cast);
+                failures=0;
+            } else if (cast || !MAGIC.equals(protocol)) return;
             String name = safeName(readText(in, MAX_NAME_BYTES));
             String requestCode = readText(in, 8);
             if (!validRequestCode(requestCode) || !isActive()) return;
@@ -277,6 +305,10 @@ public final class Discovery {
     }
 
     public static List<Nearby> scan(int timeoutMillis, AtomicBoolean cancelled) throws IOException {
+        return scan(timeoutMillis,cancelled,UDP_PORT);
+    }
+
+    private static List<Nearby> scan(int timeoutMillis,AtomicBoolean cancelled,int port)throws IOException {
         if (timeoutMillis < 200 || timeoutMillis > 5000) throw new IllegalArgumentException("Discovery timeout must be 200–5000 ms");
         if (cancelled(cancelled)) return Collections.emptyList();
         byte[] nonceBytes = new byte[16];
@@ -296,7 +328,7 @@ public final class Discovery {
                 if (nextQuery == Long.MIN_VALUE || now >= nextQuery) {
                     nextQuery = now + TimeUnit.MILLISECONDS.toNanos(650);
                     for (InetAddress dst : destinations) {
-                        try { socket.send(new DatagramPacket(query, query.length, dst, UDP_PORT)); }
+                        try { socket.send(new DatagramPacket(query, query.length, dst, port)); }
                         catch (IOException ignored) {} // another interface may still work
                     }
                 }
@@ -365,6 +397,29 @@ public final class Discovery {
     }
     private static Pairing connectPinned(Nearby nearby,String senderName,String requestCode,
             AtomicBoolean cancelled)throws Exception{
+        return exchange(nearby,senderName,requestCode,cancelled,null,false);
+    }
+
+    public static VerifiedConnection byPin(Nearby selected,String pin,String sender,String request,
+            AtomicBoolean cancelled,boolean cast) throws Exception {
+        if (pin==null || !pin.matches("[0-9]{6}")) throw new IOException("Enter six digits");
+        List<Nearby> devices = selected==null ? scan(1350,cancelled,cast?CAST_PORT:UDP_PORT)
+                : Collections.singletonList(selected);
+        int tried=0;
+        for (Nearby candidate:devices) {
+            if (cancelled(cancelled) || ++tried>6) break;
+            try {
+                Pairing result=exchange(candidate,sender,request,cancelled,pin,cast);
+                return new VerifiedConnection(result,candidate);
+            } catch (IOException failed) {
+                if (selected!=null) throw failed;
+            }
+        }
+        throw new IOException("Check the code and Wi-Fi. Wait a minute after five failed attempts or use QR.");
+    }
+
+    private static Pairing exchange(Nearby nearby,String senderName,String requestCode,AtomicBoolean cancelled,
+                                    String pin,boolean cast)throws Exception{
         if (!validRequestCode(requestCode)) throw new IllegalArgumentException("Invalid sender request code");
         if (!Pairing.localIpv4(nearby.host)) throw new IllegalArgumentException("Non-local discovery endpoint");
         if (cancelled(cancelled)) throw new InterruptedIOException("Pairing cancelled");
@@ -377,7 +432,10 @@ public final class Discovery {
             if (cancelled(cancelled)) throw new InterruptedIOException("Pairing cancelled");
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             DataInputStream in = new DataInputStream(socket.getInputStream());
-            writeText(out, MAGIC, 24);
+            writeText(out, pin==null?MAGIC:PIN_MAGIC, 24);
+            out.flush();
+            if(pin!=null) PinExchange.verify(in,out,false,pin,nearby.fingerprint,cast);
+            if(cancelled(cancelled))throw new InterruptedIOException("Pairing cancelled");
             writeText(out, safeName(senderName), MAX_NAME_BYTES);
             writeText(out, requestCode, 8);
             out.flush();
@@ -502,7 +560,7 @@ public final class Discovery {
         return s.isEmpty() ? "NearDrop device" : s;
     }
 
-    private static boolean validRequestCode(String s) { return s != null && s.matches("[0-9]{8}"); }
+    private static boolean validRequestCode(String s) { return s != null && s.matches("[0-9]{6}|[0-9]{8}"); }
 
     private static boolean cancelled(AtomicBoolean c) {
         return Thread.currentThread().isInterrupted() || (c != null && c.get());

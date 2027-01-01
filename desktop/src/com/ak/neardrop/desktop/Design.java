@@ -12,16 +12,16 @@ final class Design {
     static { palette(false); }
     static void palette(boolean night){
         dark=night;
-        INK=new Color(night?0xf5f6fa:0x192131);
+        INK=new Color(night?0xf5f6fa:0x182131);
         MUTED=new Color(night?0xb3bdcc:0x586477);
-        CREAM=new Color(night?0x12151b:0xf4f6fa);
+        CREAM=new Color(night?0x12151b:0xf5f6f8);
         WHITE=new Color(night?0x1e222b:0xffffff);
-        TEAL=new Color(night?0xff9876:0xc73d12);
-        MINT=new Color(night?0x492e27:0xffe8dc);
+        TEAL=new Color(night?0xff9876:0xc43e12);
+        MINT=new Color(night?0x492e27:0xffede5);
         LINE=new Color(night?0x393f4b:0xdce1ea);
         PALE=new Color(night?0x2b303c:0xebeef5);
     }
-    static Color primaryFill(){return new Color(0xc73d12);}
+    static Color primaryFill(){return new Color(0xc43e12);}
 
     private static boolean motion(){
         return !GraphicsEnvironment.isHeadless() &&
@@ -46,10 +46,10 @@ final class Design {
             start=System.nanoTime();
             remaining=1;
             timer.setInitialDelay(0);
-            timer.start();
+            timer.restart();
         }
         private void advance(){
-            float t=Math.max(0,1-(System.nanoTime()-start)/220_000_000f);
+            float t=Math.max(0,1-(System.nanoTime()-start)/195_000_000f);
             remaining=t*t*t;
             if(t==0)timer.stop();
             repaint();
@@ -57,7 +57,7 @@ final class Design {
         @Override protected void paintChildren(Graphics raw){
             if(remaining==0){super.paintChildren(raw);return;}
             Graphics2D g=(Graphics2D)raw.create();
-            g.translate(0,Math.round(remaining*8));
+            g.translate(0,remaining*7);
             g.setComposite(AlphaComposite.SrcOver.derive(1-.35f*remaining));
             super.paintChildren(g);
             g.dispose();
@@ -122,6 +122,32 @@ final class Design {
         if(c instanceof Container)for(Component child:((Container)c).getComponents())recolor(child,old);
         c.repaint();
     }
+    static java.io.File[] chooseFiles(JFrame owner,String title,boolean multi){
+        FileDialog dialog=new FileDialog(owner,title,FileDialog.LOAD);
+        dialog.setMultipleMode(multi);
+        try{dialog.setVisible(true);return dialog.getFiles();}
+        finally{dialog.dispose();}
+    }
+
+    static JTextField pinField(){
+        JTextField field=new JTextField(6);
+        field.setFont(font(22,true));
+        field.setHorizontalAlignment(JTextField.CENTER);
+        field.putClientProperty("JTextField.placeholderText","000000");
+        field.getAccessibleContext().setAccessibleName("Six-digit code");
+        ((javax.swing.text.AbstractDocument)field.getDocument()).setDocumentFilter(new javax.swing.text.DocumentFilter(){
+            @Override public void replace(FilterBypass fb,int start,int length,String value,javax.swing.text.AttributeSet a)
+                    throws javax.swing.text.BadLocationException{
+                String digits=value==null?"":value.trim();
+                if(digits.matches("[0-9]*") && fb.getDocument().getLength()-length+digits.length()<=6)
+                    super.replace(fb,start,length,digits,a);
+            }
+            @Override public void insertString(FilterBypass fb,int offset,String text,javax.swing.text.AttributeSet a)
+                    throws javax.swing.text.BadLocationException{replace(fb,offset,0,text,a);}
+        });
+        return field;
+    }
+
     static Font font(int size,boolean bold){Font face=new Font(bold?"Segoe UI Semibold":"Segoe UI",Font.PLAIN,size);
         return face.getFamily().equals("Dialog")?new Font("SansSerif",bold?Font.BOLD:Font.PLAIN,size):face;}
     static JLabel label(String s,int size,boolean bold){JLabel l=new JLabel(s);l.setFont(font(size,bold));l.setForeground(bold?INK:MUTED);return l;}
@@ -210,7 +236,7 @@ final class Design {
         Graphics2D g=img.createGraphics();aa(g);g.scale(128/24.0,128/24.0);drawBrand(g);g.dispose();return img;
     }
     static class DropIllustration extends JComponent{
-        DropIllustration(){setPreferredSize(new Dimension(330,138));setMinimumSize(new Dimension(210,95));}
+        DropIllustration(){setPreferredSize(new Dimension(225,94));setMinimumSize(new Dimension(150,66));}
         @Override protected void paintComponent(Graphics raw){Graphics2D g=(Graphics2D)raw.create();aa(g);
             double scale=Math.min(getWidth()/330.0,getHeight()/138.0);g.translate((getWidth()-330*scale)/2,(getHeight()-138*scale)/2);g.scale(scale,scale);
             // Layered folder with a lifted sheet and upload arrow.

@@ -24,8 +24,10 @@ import javax.swing.*;
 final class DesktopCastPanel extends JPanel implements AutoCloseable{
     private final JFrame owner;
     private final JLabel status=Design.label("Same Wi-Fi or local hotspot • No recording",14,false);
-    private final JTextArea code=new JTextArea(2,36);
-    private final JTextArea input=new JTextArea(2,36);
+    private final JButton copy=Design.button("Copy code","code",false);
+    private final JLabel code=Design.label("",30,true);
+    private final JTextField input=Design.pinField();
+    private String scannedCast;
     private final JComboBox<InetAddress> network=new JComboBox<>();
     private final JComboBox<GraphicsDevice> display=new JComboBox<>();
     private final JCheckBox extended=new JCheckBox("Extended monitor only");
@@ -44,19 +46,25 @@ final class DesktopCastPanel extends JPanel implements AutoCloseable{
             double s=Math.min((double)getWidth()/f.getWidth(),(double)getHeight()/f.getHeight());int w=(int)(s*f.getWidth()),h=(int)(s*f.getHeight());g.drawImage(f,(getWidth()-w)/2,(getHeight()-h)/2,w,h,null);}
     };}
     private final JPanel video=previewPanel();
-    private final javax.swing.Timer timer=new javax.swing.Timer(83,e->{video.repaint();if(largeVideo!=null)largeVideo.repaint();});
     DesktopCastPanel(JFrame owner){
         this.owner=owner;setOpaque(false);setLayout(new BorderLayout());
         JPanel card=Design.card(20), stack=Design.stack();
         stack.add(Design.label("Cast",35,true));stack.add(Design.label("Share your screen without audio or remote control.",15,false));
         stack.add(Box.createVerticalStrut(14));stack.add(status);
-        JPanel upper=new JPanel(new GridLayout(1,2,12,0));upper.setOpaque(false);
+        JPanel upper=new JPanel(new GridLayout(1,2,28,0));upper.setOpaque(false);
         JPanel left=Design.stack(),right=Design.stack();
         left.add(Design.label("Watch another device",20,true));left.add(Design.label("Choose a network and share the one-time code.",13,false));
         network.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE,44));left.add(Box.createVerticalStrut(8));left.add(network);left.add(Box.createVerticalStrut(7));left.add(listen);left.add(Box.createVerticalStrut(7));left.add(qr);
-        code.setLineWrap(true);code.setWrapStyleWord(false);code.setEditable(false);code.setFont(Design.font(12,false));code.setBackground(Design.WHITE);code.setForeground(Design.INK);code.setToolTipText("Your one-time code appears here");JScrollPane codeScroll=new JScrollPane(code);codeScroll.setPreferredSize(new java.awt.Dimension(280,64));codeScroll.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE,64));left.add(codeScroll);left.add(Box.createVerticalStrut(7));
-        JButton copy=Design.button("Copy Cast code","code",false);copy.addActionListener(e->{if(!code.getText().isEmpty())Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(code.getText()),null);});left.add(copy);
-        right.add(Design.label("Share this computer",20,true));right.add(Design.label("Paste the viewer’s code and verify the request.",13,false));input.setLineWrap(true);input.setFont(Design.font(12,false));input.setBackground(Design.WHITE);input.setForeground(Design.INK);input.setToolTipText("Paste one-time NDCAST1 code");JScrollPane inputScroll=new JScrollPane(input);inputScroll.setPreferredSize(new java.awt.Dimension(280,64));inputScroll.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE,64));right.add(Box.createVerticalStrut(8));right.add(inputScroll);right.add(Box.createVerticalStrut(7));JButton qrImport=Design.button("Import Cast QR image","image",false);qrImport.addActionListener(e->importQr());right.add(qrImport);right.add(Box.createVerticalStrut(7));display.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE,44));right.add(display);extended.setOpaque(false);extended.addActionListener(e->{if(extended.isSelected()){ExtendedDisplays.showSetupGuide(this);refreshDevices();setBusy(false);}});right.add(extended);right.add(Box.createVerticalStrut(6));
+        left.add(Box.createVerticalStrut(10));
+        left.add(code);
+        left.add(Box.createVerticalStrut(10));
+        copy.setEnabled(false);copy.addActionListener(e->{if(!code.getText().isEmpty())Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(code.getText()),null);});left.add(copy);
+        right.add(Design.label("Share this computer",20,true));right.add(Design.label("Enter the six digits on the viewing device.",13,false));
+        input.setMaximumSize(new Dimension(Integer.MAX_VALUE,48));
+        right.add(Box.createVerticalStrut(8));
+        right.add(input);
+        right.add(Box.createVerticalStrut(8));
+        JButton qrImport=Design.button("Import Cast QR image","image",false);qrImport.addActionListener(e->importQr());right.add(qrImport);right.add(Box.createVerticalStrut(7));display.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE,44));right.add(display);extended.setOpaque(false);extended.addActionListener(e->{if(extended.isSelected()){ExtendedDisplays.showSetupGuide(this);refreshDevices();setBusy(false);}});right.add(extended);right.add(Box.createVerticalStrut(6));
         JButton displaySettings=Design.button("Windows display settings","laptop",false);displaySettings.addActionListener(e->{try{ExtendedDisplays.openWindowsDisplaySettings();}catch(Exception x){status.setText("Windows display settings unavailable.");}});right.add(displaySettings);right.add(Box.createVerticalStrut(7));
         right.add(send);right.add(Design.label("Windows must detect a second display first.",12,false));upper.add(left);upper.add(right);
         stack.add(Box.createVerticalStrut(14));stack.add(upper);stack.add(Box.createVerticalStrut(12));JPanel bottom=new JPanel(new FlowLayout(FlowLayout.LEFT));bottom.setOpaque(false);bottom.add(refresh);bottom.add(stop);JButton expand=Design.button("Open large viewer","laptop",false);expand.addActionListener(e->enlarge());bottom.add(expand);stack.add(bottom);
@@ -64,17 +72,17 @@ final class DesktopCastPanel extends JPanel implements AutoCloseable{
         network.setRenderer(new DefaultListCellRenderer(){@Override public Component getListCellRendererComponent(JList<?> l,Object v,int i,boolean s,boolean f){return super.getListCellRendererComponent(l,v instanceof InetAddress?((InetAddress)v).getHostAddress():v==null?"No local network detected":v,i,s,f);}});
         display.setRenderer(new DefaultListCellRenderer(){@Override public Component getListCellRendererComponent(JList<?> l,Object v,int i,boolean s,boolean f){if(v instanceof GraphicsDevice){GraphicsDevice gd=(GraphicsDevice)v;Rectangle r=gd.getDefaultConfiguration().getBounds();v=gd.getIDstring()+" • "+r.width+" × "+r.height;}return super.getListCellRendererComponent(l,v==null?"No display detected":v,i,s,f);}});
         refresh.addActionListener(e->{refreshDevices();setBusy(false);});listen.addActionListener(e->beginViewer());send.addActionListener(e->beginShare());stop.addActionListener(e->stop());refreshDevices();setBusy(false);
-        if(owner!=null)timer.start();
+
     }
     private void importQr(){
         if(working)return;
-        JFileChooser c=new JFileChooser();if(c.showOpenDialog(owner)!=JFileChooser.APPROVE_OPTION)return;
-        File file=c.getSelectedFile();if(file==null||!file.isFile()||file.length()>15L*1024*1024){status.setText("Choose a QR image smaller than 15 MB.");return;}
+        File[] selected=Design.chooseFiles(owner,"Open Cast QR image",false);if(selected.length==0)return;
+        File file=selected[0];if(file==null||!file.isFile()||file.length()>15L*1024*1024){status.setText("Choose a QR image smaller than 15 MB.");return;}
         tasks.execute(()->{try(ImageInputStream stream=ImageIO.createImageInputStream(file)){
             if(stream==null)throw new IOException();Iterator<ImageReader> readers=ImageIO.getImageReaders(stream);if(!readers.hasNext())throw new IOException();ImageReader r=readers.next();
             try{r.setInput(stream,true,true);int w=r.getWidth(0),h=r.getHeight(0);if(w<1||h<1||w>8192||h>8192||(long)w*h>16_000_000)throw new IOException();
                 ImageReadParam p=r.getDefaultReadParam();int sub=Math.max(1,(Math.max(w,h)+1799)/1800);p.setSourceSubsampling(sub,sub,0,0);BufferedImage img=r.read(0,p);
-                int sw=img.getWidth(),sh=img.getHeight();String value=new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(sw,sh,img.getRGB(0,0,sw,sh,null,0,sw))))).getText();CastSession.parse(value);SwingUtilities.invokeLater(()->{if(!working)input.setText(value);});
+                int sw=img.getWidth(),sh=img.getHeight();String value=new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(sw,sh,img.getRGB(0,0,sw,sh,null,0,sw))))).getText();CastSession.parse(value);SwingUtilities.invokeLater(()->{if(!working){scannedCast=value;input.setText("");input.putClientProperty("JTextField.placeholderText","QR ready");}});
             }finally{r.dispose();}
         }catch(Exception e){SwingUtilities.invokeLater(()->{if(!working)status.setText("No valid NearDrop Cast QR in that image.");});}});
     }
@@ -102,7 +110,7 @@ final class DesktopCastPanel extends JPanel implements AutoCloseable{
                 CastSession.Receiver r=CastSession.listen(address,new CastSession.Viewer(){
                     public boolean approve(String request)throws InterruptedException{
                         CompletableFuture<Boolean> result=new CompletableFuture<>();
-                        update(token,()->{JOptionPane p=new JOptionPane("Compare this 8-digit code with the sender: "+request+"\nOnly accept if it matches. No recording or remote control.",JOptionPane.QUESTION_MESSAGE,JOptionPane.YES_NO_OPTION);
+                        update(token,()->{JOptionPane p=new JOptionPane("Compare this code with the sender: "+request+"\nOnly accept if it matches. No recording or remote control.",JOptionPane.QUESTION_MESSAGE,JOptionPane.YES_NO_OPTION);
                             JDialog d=p.createDialog(owner,"Accept screen cast?");d.setModalityType(Dialog.ModalityType.MODELESS);
                             p.addPropertyChangeListener(JOptionPane.VALUE_PROPERTY,e->{Object v=p.getValue();if(v instanceof Integer){result.complete((Integer)v==JOptionPane.YES_OPTION);d.dispose();}});
                             d.addWindowListener(new java.awt.event.WindowAdapter(){@Override public void windowClosing(java.awt.event.WindowEvent e){result.complete(false);}});
@@ -110,23 +118,29 @@ final class DesktopCastPanel extends JPanel implements AutoCloseable{
                             result.whenComplete((v,x)->SwingUtilities.invokeLater(()->{timeout.stop();d.dispose();}));});
                         try{return result.get(75,TimeUnit.SECONDS);}catch(TimeoutException|ExecutionException e){return false;}finally{result.complete(false);}
                     }
-                    public void frame(byte[] jpeg)throws IOException{BufferedImage img=decode(jpeg);if(generation.get()==token)frame.set(img);}
-                    public void status(String message){update(token,()->{status.setText(message);if(message.startsWith("Cast ended"))finishViewer(token);else if(message.startsWith("Connected")){code.setText("");qr.setIcon(null);}});}
+                    public void frame(byte[] jpeg)throws IOException{BufferedImage img=decode(jpeg);if(generation.get()==token){
+                        frame.set(img);
+                        video.repaint();
+                        SwingUtilities.invokeLater(()->{if(largeVideo!=null)largeVideo.repaint();});
+                    }}
+                    public void status(String message){update(token,()->{status.setText(message);if(message.startsWith("Cast ended"))finishViewer(token);else if(message.startsWith("Connected")){copy.setEnabled(false);code.setText("");qr.setIcon(null);}});}
                 });
                 receiver=r;if(generation.get()!=token){r.close();receiver=null;return;}
-                String value=CastSession.code(r.pairing());update(token,()->{code.setText(value);qr.setIcon(makeQr(value));status.setText("Waiting for sender • expires in 5 minutes");});
+                String value=CastSession.code(r.pairing());update(token,()->{copy.setEnabled(!r.pin().isEmpty());code.setText(r.pin());qr.setIcon(makeQr(value));status.setText(r.pin().isEmpty()?"Use the QR image. Local discovery is unavailable.":"Waiting for sender • expires in 5 minutes");});
             }catch(Exception e){update(token,()->{status.setText("Could not open the local Cast viewer.");setBusy(false);});}
         });
     }
-    private void finishViewer(int token){if(generation.get()!=token)return;generation.incrementAndGet();receiver=null;frame.set(null);closeLarge();code.setText("");qr.setIcon(null);setBusy(false);}
+    private void finishViewer(int token){if(generation.get()!=token)return;generation.incrementAndGet();receiver=null;frame.set(null);video.repaint();closeLarge();copy.setEnabled(false);code.setText("");qr.setIcon(null);setBusy(false);}
     private void beginShare(){
         GraphicsDevice selected=(GraphicsDevice)display.getSelectedItem();if(selected==null){status.setText("No screen is available for capture.");return;}
-        Pairing p;try{p=CastSession.parse(input.getText());}catch(Exception e){status.setText(e.getMessage());return;}
+        String digits=input.getText();
+        String value=digits.isEmpty()?scannedCast:digits;
+        if(value==null || (!digits.isEmpty() && digits.length()!=6)){status.setText("Enter six digits or import the viewer QR.");return;}
         if(JOptionPane.showConfirmDialog(owner,"Share this screen with the device using the pairing code?\nEverything visible on this monitor may be shown. No audio.","Share screen",JOptionPane.OK_CANCEL_OPTION)!=JOptionPane.OK_OPTION)return;
         boolean extension=extended.isSelected();int token=generation.incrementAndGet();String request=CastSession.newRequestCode();setBusy(true);frame.set(null);status.setText("Waiting for viewer • match this code: "+request);
-        input.setText("");
+        scannedCast=null;input.putClientProperty("JTextField.placeholderText","000000");input.setText("");
         tasks.execute(()->{
-            try(CastSession.Sender s=new CastSession.Sender(p,request)){
+            try(CastSession.Sender s=new CastSession.Sender(CastSession.resolve(value,request),request)){
                 sender=s;if(generation.get()!=token)return;
                 if(extension)ExtendedDisplays.isDedicatedExtension(selected);
                 s.connect();if(generation.get()!=token)return;
@@ -141,7 +155,7 @@ final class DesktopCastPanel extends JPanel implements AutoCloseable{
                     s.sendFrame(encode(out));out.flush();
                     long delay=CastSession.FRAME_INTERVAL_MS-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start);if(delay>0)Thread.sleep(delay);
                 }
-            }catch(Exception e){update(token,()->status.setText(extension?"Extended cast stopped • verify independent secondary display in Windows.":"Cast stopped • check receiver, network and selected display."));}
+            }catch(Exception e){update(token,()->status.setText(extension?"Extended cast stopped • verify independent secondary display in Windows.":"Check the six digits and Wi-Fi, or import the viewer QR."));}
             finally{sender=null;update(token,()->{setBusy(false);if(status.getText().startsWith("Sharing")||status.getText().startsWith("Waiting"))status.setText("Cast ended");});}
         });
     }
@@ -161,7 +175,7 @@ final class DesktopCastPanel extends JPanel implements AutoCloseable{
     private static ImageIcon makeQr(String value){try{BitMatrix m=new QRCodeWriter().encode(value,BarcodeFormat.QR_CODE,188,188);BufferedImage b=new BufferedImage(188,188,BufferedImage.TYPE_INT_RGB);for(int y=0;y<188;y++)for(int x=0;x<188;x++)b.setRGB(x,y,m.get(x,y)?0xff000000:0xffffffff);return new ImageIcon(b);}catch(Exception e){return null;}}
     void stop(){
         generation.incrementAndGet();CastSession.Sender s=sender;if(s!=null)s.close();CastSession.Receiver r=receiver;if(r!=null)r.close();receiver=null;
-        frame.set(null);closeLarge();code.setText("");qr.setIcon(null);status.setText("Cast ended");setBusy(false);
+        frame.set(null);video.repaint();closeLarge();copy.setEnabled(false);code.setText("");qr.setIcon(null);status.setText("Cast ended");setBusy(false);
     }
-    @Override public void close(){stop();timer.stop();tasks.shutdownNow();}
+    @Override public void close(){stop();tasks.shutdownNow();}
 }

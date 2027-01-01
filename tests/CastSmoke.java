@@ -56,8 +56,8 @@ public final class CastSmoke {
             try(CastSession.Sender sender=new CastSession.Sender(CastSession.parse(raw),"12345678")){
                 rejects(()->sender.sendFrame(img),"pre-approval frame accepted");
             }
-            try(CastSession.Sender sender=new CastSession.Sender(CastSession.parse(raw),"12345678")){
-                sender.connect();check(v.approvals.get()==1&&"12345678".equals(v.code),"matched request code");
+            try(CastSession.Sender sender=new CastSession.Sender(CastSession.resolve(r.pin(),"001234"),"001234")){
+                sender.connect();check(v.approvals.get()==1&&"001234".equals(v.code),"matched request code");
                 sender.sendFrame(img);sender.sendFrame(null);sender.sendFrame(img);
                 check(v.frames.get()==2&&Arrays.equals(img,v.received.get()),"exact JPEG, heartbeat");
             }

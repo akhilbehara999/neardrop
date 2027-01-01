@@ -70,7 +70,7 @@ public final class CastCaptureService extends Service {
         return START_NOT_STICKY;
     }
     private void stream(String value,String request){
-        try(CastSession.Sender s=new CastSession.Sender(CastSession.parse(value),request)){
+        try(CastSession.Sender s=new CastSession.Sender(CastSession.resolve(value,request),request)){
             sender=s;if(!running)return;s.connect();if(!running)return;
             CountDownLatch ready=new CountDownLatch(1);capture.post(()->{try{
                 if(running){int[] size=displaySize();resize(size[0],size[1],true);}

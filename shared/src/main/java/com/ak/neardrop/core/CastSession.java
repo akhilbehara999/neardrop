@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * One explicitly approved, read-only screen cast over pinned TLS.
  * Separate protocol and credentials from file transfer. No remote input, recording,
- * discovery advertisements, background reconnect or internet relay.
+ * background reconnect or internet relay.
  */
 public final class CastSession {
     private CastSession() {}
@@ -31,7 +31,11 @@ public final class CastSession {
         if(value==null||value.length()>512||!value.trim().startsWith("NDCAST1|"))throw new IllegalArgumentException("Not a NearDrop Cast code");
         return Pairing.parse("ND1"+value.trim().substring(7));
     }
-    public static String newRequestCode(){return String.format(Locale.ROOT,"%08d",RANDOM.nextInt(100000000));}
+    public static Pairing resolve(String value,String request)throws Exception{
+        if(value.matches("[0-9]{6}"))return Discovery.byPin(null,value,"NearDrop Cast",request,null,true).pairing;
+        return parse(value);
+    }
+    public static String newRequestCode(){return String.format(Locale.ROOT,"%06d",RANDOM.nextInt(1000000));}
     public static List<InetAddress> localAddresses(){
         ArrayList<InetAddress> result=new ArrayList<>();
         try{
@@ -67,6 +71,8 @@ public final class CastSession {
         private final SSLServerSocket server;
         private final Pairing pairing;
         private final Viewer viewer;
+        private final Discovery.Advertiser discovery;
+        public String pin(){return discovery==null?"":discovery.pin();}
         private final AtomicBoolean stopped=new AtomicBoolean();
         private final Thread worker;
         private volatile SSLSocket peer;
@@ -79,6 +85,9 @@ public final class CastSession {
             try{s.bind(new InetSocketAddress(address,0),2);s.setSoTimeout(1000);TlsIdentity.tlsOnly(s);}
             catch(Exception e){s.close();throw e;}
             server=s;pairing=new Pairing(address.getHostAddress(),s.getLocalPort(),TransferEngine.hex(token),id.fingerprint);
+            Discovery.Advertiser service=null;
+            try { service=Discovery.castViewer(pairing); } catch(Exception unavailable){ /* QR remains available */ }
+            discovery=service;
             worker=new Thread(this::loop,"NearDrop Cast viewer");worker.setDaemon(true);worker.start();
         }
         public Pairing pairing(){return pairing;}
@@ -104,9 +113,10 @@ public final class CastSession {
                         int request=in.readInt();
                         if(request<0||request>=100000000)continue;
                         authenticated=true;
+                        if(discovery!=null)discovery.close();
                         // One use only, even when denied. Close the listening socket now.
                         server.close();
-                        String code=String.format(Locale.ROOT,"%08d",request);
+                        String code=String.format(Locale.ROOT,request<1000000?"%06d":"%08d",request);
                         if(!viewer.approve(code)||!active()){if(active()){out.writeByte(REJECT);out.flush();}break;}
                         out.writeByte(ACK);out.flush();s.setSoTimeout(IO_TIMEOUT);
                         viewer.status("Connected • screen only");
@@ -130,6 +140,7 @@ public final class CastSession {
             finally{close();viewer.status("Cast ended • create a new code to reconnect");}
         }
         @Override public void close(){
+            if(discovery!=null)discovery.close();
             stopped.set(true);closeQuietly(server);closeQuietly(peer);
             if(Thread.currentThread()!=worker)worker.interrupt();
         }
@@ -146,7 +157,7 @@ public final class CastSession {
         private final Clock life=new Clock();
         public Sender(Pairing pairing,String requestCode){
             this.pairing=Objects.requireNonNull(pairing);
-            if(requestCode==null||!requestCode.matches("[0-9]{8}"))throw new IllegalArgumentException("Invalid Cast verification code");
+            if(requestCode==null||!requestCode.matches("[0-9]{6}|[0-9]{8}"))throw new IllegalArgumentException("Invalid Cast verification code");
             request=Integer.parseInt(requestCode);
             watchdog.scheduleWithFixedDelay(()->{if(System.nanoTime()-lastProgress>TimeUnit.MILLISECONDS.toNanos(connected?IO_TIMEOUT+2000:APPROVAL_TIMEOUT+20000))close();},5,5,TimeUnit.SECONDS);
         }

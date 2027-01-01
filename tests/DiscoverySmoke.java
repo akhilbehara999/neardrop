@@ -55,8 +55,8 @@ public final class DiscoverySmoke {
         AtomicBoolean approve = new AtomicBoolean();
         AtomicInteger prompts = new AtomicInteger();
         AtomicBoolean rightCode = new AtomicBoolean();
-        String senderCode = Discovery.newRequestCode();
-        require(senderCode.matches("[0-9]{8}"), "sender request code");
+        String senderCode = Discovery.sixDigits();
+        require(senderCode.matches("[0-9]{6}"), "sender request code");
         Discovery.Nearby candidate;
         try (TransferEngine.Receiver receiver = TransferEngine.listen(loop, folder, listener);
              Discovery.Advertiser advertiser = Discovery.advertise(receiver.pairing(), "NearDrop Test", (name,host,request) -> {
@@ -122,7 +122,10 @@ public final class DiscoverySmoke {
             require(Discovery.scan(1000, cancel).isEmpty(), "cancelled scan returned peers");
 
             approve.set(true);
-            Pairing paired = Discovery.connect(candidate, advertiser.verificationCode(), "Sender Test", senderCode);
+            String pin=advertiser.pin();
+            require(pin.matches("[0-9]{6}"),"six digits");
+            try{Discovery.byPin(candidate,pin.equals("000000")?"000001":"000000","Sender Test",senderCode,null,false);throw new AssertionError("wrong PIN accepted");}catch(java.io.IOException expected){}
+            Pairing paired = Discovery.byPin(null,pin,"Sender Test",senderCode,null,false).pairing;
             require(prompts.get() == 2 && rightCode.get(), "explicit allow callback");
             require(paired.encode().equals(receiver.pairing().encode()), "approved TLS did not return transfer pairing");
             File input = File.createTempFile("nd-discovery-fixture", ".dat");

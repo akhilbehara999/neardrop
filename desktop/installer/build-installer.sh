@@ -57,7 +57,7 @@ actual_runtime={f.relative_to(p/'runtime').as_posix():hashlib.sha256(f.read_byte
 assert actual_runtime==expected_runtime, 'Runtime files or SHA-256 values do not match the reviewed distribution'
 # Require every shipped dependency JAR matches its reviewed source digest.
 expected={}
-for line in (r/'deps-sha256.txt').read_text().splitlines():
+for line in (r/'deps-sha256.txt').read_text().splitlines()+(r/'desktop/flatlaf.sha256').read_text().splitlines():
     digest, name=line.split()
     expected[pathlib.Path(name).name]=digest
 assert {q.name for q in (p/'lib').iterdir()}==set(expected), 'Unreviewed files in dependency directory'

@@ -6,9 +6,15 @@ JDK="${JDK_HOME:-$ROOT/tools/jdk}"
 (cd "$ROOT" && sha256sum -c deps-sha256.txt)
 diff -u <(awk '{print $2}' "$ROOT/deps-sha256.txt" | sort) <(cd "$ROOT" && find libs -maxdepth 1 -type f -name '*.jar' | sort)
 
+FLAT="$ROOT/tools/desktop/flatlaf-3.6.2.jar"
+if [[ ! -s "$FLAT" ]]; then
+  mkdir -p "$ROOT/tools/desktop"
+  curl -fsSL https://repo.maven.apache.org/maven2/com/formdev/flatlaf/3.6.2/flatlaf-3.6.2.jar -o "$FLAT"
+fi
+(cd "$ROOT" && sha256sum -c desktop/flatlaf.sha256)
 BUILD="$ROOT/desktop/build"
 CLASSES="$BUILD/classes"
-OUT="$BUILD/NearDrop-0.4.1-Windows-x64"
+OUT="$BUILD/NearDrop-0.4.2-Windows-x64"
 mkdir -p "$BUILD"
 if [[ ! -s "$ROOT/shared/src/main/resources/neardrop-core.wasm" ]]; then
   echo "Missing compiled Blood WASM: build the shared project first." >&2
@@ -19,7 +25,7 @@ mkdir -p "$CLASSES" "$OUT/lib"
 mapfile -d '' SOURCES < <(find "$ROOT/shared/src/main/java" "$ROOT/desktop/src" -name '*.java' -print0)
 "$JDK/bin/javac" --release 17 -cp "$ROOT/libs/*" -d "$CLASSES" "${SOURCES[@]}"
 cp -a "$ROOT/shared/src/main/resources/." "$CLASSES/"
-cp "$ROOT"/libs/*.jar "$OUT/lib/"
+cp "$FLAT" "$ROOT"/libs/*.jar "$OUT/lib/"
 printf 'Manifest-Version: 1.0\nMain-Class: com.ak.neardrop.desktop.NearDrop\nClass-Path: ' > "$BUILD/Manifest.mf"
 for dep in "$OUT"/lib/*.jar; do printf 'lib/%s ' "$(basename "$dep")"; done >> "$BUILD/Manifest.mf"
 printf '\n\n' >> "$BUILD/Manifest.mf"
@@ -45,4 +51,4 @@ else
   echo "Windows x64 runtime not restored; aborting portable build" >&2
   exit 1
 fi
-(cd "$BUILD" && rm -f NearDrop-0.4.1-Windows-x64.zip && zip -q -r NearDrop-0.4.1-Windows-x64.zip NearDrop-0.4.1-Windows-x64)
+(cd "$BUILD" && rm -f NearDrop-0.4.2-Windows-x64.zip && zip -q -r NearDrop-0.4.2-Windows-x64.zip NearDrop-0.4.2-Windows-x64)

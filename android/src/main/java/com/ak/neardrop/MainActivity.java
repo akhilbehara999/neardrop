@@ -249,7 +249,7 @@ public class MainActivity extends Activity {
         add(privacy,text(prefs().contains("exportFolder")?"Preferred folder selected. Choose another folder whenever needed.":"No preferred folder selected.",13,MUTED,false),4);add(body,privacy,12);
         LinearLayout tools=card();add(tools,text("Devices & diagnostics",20,TEXT,true),0);add(tools,button("Trusted devices",false,this::showTrustedDevices),10);
         add(tools,button("Network and storage check",false,this::checkNetwork),8);add(tools,button("Check for updates",false,this::checkUpdates),8);add(tools,text("Update checks contact GitHub only when you request them. Sharing and casting stay local.",13,MUTED,false),6);add(body,tools,12);
-        add(body,centered("NearDrop 0.4.1 • Local sharing",12,MUTED,false),24);
+        add(body,centered("NearDrop 0.4.2 • Local sharing",12,MUTED,false),24);
     }
     private void networkHelp(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text("No router? Set up a phone hotspot",18,TEXT,true),0);
@@ -264,7 +264,7 @@ public class MainActivity extends Activity {
         LinearLayout c=card();add(c,text("1  Pair with a device",20,TEXT,true),0);
         summary=text(peer==null?"Open Receive on the other device, then find it nearby or use its pairing code.":("Paired with "+peer.host+":"+peer.port+" • verifies securely when sending"),15,peer==null?MUTED:accentText(),false);add(c,summary,7);
         add(c,actionRow("Find nearby devices","wifi",true,this::findNearby),14);
-        add(c,actionRow("Scan QR code","qr",false,this::scanPermission),9);add(c,actionRow("Paste pairing code","copy",false,this::pasteCode),9);
+        add(c,actionRow("Scan QR code","qr",false,this::scanPermission),9);add(c,actionRow("Enter six-digit code","copy",false,this::pasteCode),9);
         if(peer!=null){
             add(c,text((1+extraPeers.size())+" receiver"+(extraPeers.isEmpty()?"":"s")+" selected. Each must approve the exact incoming files.",14,MUTED,false),10);
             for(Pairing p:extraPeers){LinearLayout row=horizontal();row.addView(text(p.host+" • "+p.fingerprint.substring(0,8).toUpperCase(Locale.ROOT),13,TEXT,false),new LinearLayout.LayoutParams(0,-2,1));Button remove=button("Remove",false,()->{extraPeers.remove(p);satisfiedPeers.remove(p.fingerprint);showSend();});row.addView(remove);add(c,row,5);}
@@ -364,20 +364,25 @@ public class MainActivity extends Activity {
         if(isTrusted(device)){
             new AlertDialog.Builder(this).setTitle("Reconnect to "+device.name).setMessage("Saved secure identity matches. The receiver must still approve your fresh pairing request.").setPositiveButton("Request connection",(d,w)->connectNearby(device,null)).setNegativeButton("Cancel",null).show();return;
         }
-        EditText code=new EditText(this);code.setHint("XXXX-XXXX-XXXX");code.setSingleLine(true);code.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(20)});
+        EditText code=new EditText(this);code.setHint("Six digits");code.setSingleLine(true);code.setInputType(InputType.TYPE_CLASS_NUMBER);code.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
         new AlertDialog.Builder(this).setTitle("Verify "+device.name).setMessage("Type the verification code displayed on the receiver itself. This checks the device's secure identity.").setView(code).setPositiveButton("Connect",(d,w)->connectNearby(device,code.getText().toString())).setNegativeButton("Cancel",null).show();
     }
     private void connectNearby(Discovery.Nearby device,String typed){
-        final String verification=typed==null?null:typed.replace("•","").replace("-","").replace(" ","").trim();if(verification!=null&&!verification.matches("(?i)[0-9a-f]{12}")){error("Enter the 12 hexadecimal characters shown on the receiver.");return;}
-        String requestCode=Discovery.newRequestCode();final AtomicBoolean aborted=new AtomicBoolean(false);
+        final String verification=typed==null?null:typed.replace("•","").replace("-","").replace(" ","").trim();if(verification!=null&&!verification.matches("[0-9]{6}")){error("Enter the six digits shown on the receiver.");return;}
+        String requestCode=Discovery.sixDigits();final AtomicBoolean aborted=new AtomicBoolean(false);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Confirm on receiver").setMessage("Your request code: "+requestCode+"\nCheck that the receiver displays the same request code, then accept there.").setNegativeButton("Cancel",(d,w)->aborted.set(true)).create();dialog.setOnCancelListener(d->aborted.set(true));dialog.show();
-        discoveryWork.submit(()->{try{if(verification==null){Pairing result=Discovery.connectTrusted(device,trustedStore,deviceName(),requestCode,aborted);ui(()->{dialog.dismiss();if(!aborted.get())applyPair(result.encode());});return;} Discovery.VerifiedConnection result=Discovery.connectVerified(device,verification,deviceName(),requestCode,aborted);
+        discoveryWork.submit(()->{try{if(verification==null){Pairing result=Discovery.connectTrusted(device,trustedStore,deviceName(),requestCode,aborted);ui(()->{dialog.dismiss();if(!aborted.get())applyPair(result.encode());});return;} Discovery.VerifiedConnection result=Discovery.byPin(device,verification,deviceName(),requestCode,aborted,false);
             ui(()->{dialog.dismiss();if(!aborted.get()){applyPair(result.pairing.encode());if(verification!=null&&trustedStore!=null)new AlertDialog.Builder(this).setTitle("Remember "+result.name+"?").setMessage("Store this verified discovery identity for faster future pairing. Transfers always require recipient approval.").setPositiveButton("Remember",(d,w)->{try{trustedStore.rememberVerified(result);Toast.makeText(this,"Device remembered",Toast.LENGTH_SHORT).show();}catch(Exception e){error("Could not save device identity.");}}).setNegativeButton("Not now",null).show();}});}catch(Exception e){ui(()->{dialog.dismiss();if(!aborted.get())error("Could not pair nearby. Check the receiver code or scan its QR.");});}});
     }
     private boolean askPairConsent(String senderName,String senderHost,String requestCode){return promptConsent("Nearby pairing request",Collections.singletonList(senderName+" • "+senderHost),"Check this request code against the sender screen: "+requestCode+". Only accept if it matches.");}
     private void pasteCode(){
-        EditText input=new EditText(this);input.setHint("NearDrop pairing code");input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE);input.setTextColor(TEXT);
-        new AlertDialog.Builder(this).setTitle("Enter pairing code").setView(input).setPositiveButton("Pair",(d,w)->applyPair(input.getText().toString())).setNegativeButton("Cancel",null).show();
+        EditText input=new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint("Six digits");
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
+        new AlertDialog.Builder(this).setTitle("Enter receiver code").setView(input)
+            .setPositiveButton("Pair",(d,w)->connectNearby(null,input.getText().toString()))
+            .setNegativeButton("Cancel",null).show();
     }
     private void pickFiles(){
         if(peer==null||activeSend)return;
@@ -611,9 +616,9 @@ public class MainActivity extends Activity {
         add(body,qrPanel,18);
         add(body,centered("Nearby verification code",15,MUTED,false),17);
         Discovery.Advertiser advertised=advertiser;
-        if(advertised!=null){String raw=advertised.verificationCode().replaceAll("[^A-Za-z0-9]","");String shown=raw.length()==12?raw.substring(0,4)+" • "+raw.substring(4,8)+" • "+raw.substring(8):advertised.verificationCode();TextView verify=centered(shown,29,TEXT,true);verify.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));verify.setSingleLine();verify.setAutoSizeTextTypeUniformWithConfiguration(18,29,1,android.util.TypedValue.COMPLEX_UNIT_SP);body.addView(verify,new LinearLayout.LayoutParams(-1,dp(48)));}
-        else add(body,centered("Use QR or full pairing code",20,TEXT,true),7);
-        LinearLayout copy=actionRow("Copy pairing code","copy",false,()->copyPair(pairText));add(body,copy,12);
+        if(advertised!=null){String shown=advertised.pin();TextView verify=centered(shown,29,TEXT,true);verify.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));verify.setSingleLine();verify.setAutoSizeTextTypeUniformWithConfiguration(18,29,1,android.util.TypedValue.COMPLEX_UNIT_SP);body.addView(verify,new LinearLayout.LayoutParams(-1,dp(48)));}
+        else add(body,centered("Scan the QR code to pair",20,TEXT,true),7);
+        if(advertised!=null)add(body,actionRow("Copy code","copy",false,()->copyPair(advertised.pin())),12);
         LinearLayout secure=horizontal();secure.setPadding(dp(8),dp(12),dp(8),dp(12));icon("shield",TEXT,32,secure);LinearLayout msg=new LinearLayout(this);msg.setOrientation(1);LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(0,-2,1);sp.leftMargin=dp(16);secure.addView(msg,sp);add(msg,text("Secure approval",16,TEXT,true),0);add(msg,text("Confirm the request code and approve incoming files.",14,MUTED,false),3);add(body,secure,12);
         add(body,button("Stop receiving",true,this::stopReceive),14);
         addProgress();status("Waiting for sender…");add(body,button("View received files",false,this::showRecent),10);
@@ -683,7 +688,7 @@ public class MainActivity extends Activity {
         layout("updates","Check for updates","NearDrop contacts GitHub only during this requested check. No automatic installation.");
         TextView report=text("Checking published releases…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
         discoveryWork.submit(()->{try{
-            UpdateManager.Release release=UpdateManager.check("0.4.1","universal.apk");updateRelease=release;
+            UpdateManager.Release release=UpdateManager.check("0.4.2","universal.apk");updateRelease=release;
             ui(()->{if(!screen.equals("updates"))return;report.setText(release.isNewer?"New version "+release.version+(release.prerelease?" (test release)":"")+"\n\nSHA-256: "+release.sha256:"NearDrop is up to date with the latest release available.");
                 if(release.isNewer)add(c,button("Open release download",true,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(release.downloadUrl.toString())));}catch(Exception e){error("No browser can open the download.");}}),12);if(release.isNewer)add(c,button("Verify downloaded APK",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,VERIFY_APK);}),8);});
         }catch(Exception e){ui(()->{if(screen.equals("updates"))report.setText("Update check unavailable. Internet access is optional for NearDrop.\n"+safe(e));});}});

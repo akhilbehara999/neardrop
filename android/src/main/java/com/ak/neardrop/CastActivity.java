@@ -59,12 +59,12 @@ public final class CastActivity extends Activity {
         ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,ips);addresses.setAdapter(adapter);add(viewing,addresses,8);
         watch=button("Create viewer code",true,this::startViewer);add(viewing,watch,9);
         qr=new ImageView(this);qr.setScaleType(ImageView.ScaleType.FIT_CENTER);qr.setContentDescription("One-time Cast QR code");qr.setVisibility(View.GONE);viewing.addView(qr,new LinearLayout.LayoutParams(-1,dp(184)));
-        code=text("",13,false);code.setTextIsSelectable(true);add(viewing,code,4);
+        code=text("",30,true);code.setTextIsSelectable(true);add(viewing,code,4);
         copy=button("Copy Cast code",false,()->{if(code.length()>0)((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NearDrop Cast",code.getText()));});copy.setVisibility(View.GONE);add(viewing,copy,5);
         add(body,viewing,12);
         preview=new ImageView(this);preview.setBackgroundColor(0xff201f1e);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setContentDescription("Remote screen preview");preview.setVisibility(View.GONE);LinearLayout.LayoutParams pv=new LinearLayout.LayoutParams(-1,dp(320));pv.topMargin=dp(12);body.addView(preview,pv);expand=button("Full-screen viewer",false,this::fullScreen);expand.setVisibility(View.GONE);add(body,expand,6);
-        LinearLayout sharing=panel();add(sharing,text("Share this phone",22,true),0);add(sharing,text("Paste the viewer's Cast code. Match the request code before approving.",14,false),5);
-        input=new EditText(this);input.setTextColor(ink);input.setHintTextColor(muted);input.setHint("NDCAST1 | …");input.setTextSize(13);input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);input.setMaxLines(3);
+        LinearLayout sharing=panel();add(sharing,text("Share this phone",22,true),0);add(sharing,text("Enter the viewer’s six digits. Match the request code before approving.",14,false),5);
+        input=new EditText(this);input.setTextColor(ink);input.setHintTextColor(muted);input.setHint("Six digits");input.setTextSize(22);input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
         add(sharing,input,7);importQr=button("Import QR image",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT_QR);});add(sharing,importQr,5);scan=button("Scan viewer QR",false,this::scanPermission);add(sharing,scan,5);
         share=button("Share phone screen",true,this::requestCapture);add(sharing,share,7);add(body,sharing,12);
         stop=button("Stop cast",false,this::stop);add(body,stop,12);
@@ -108,7 +108,7 @@ public final class CastActivity extends Activity {
                     public void status(String text){runOnUiThread(()->{if(generation.get()!=token)return;status.setText(text);if(text.startsWith("Connected")){code.setText("");qr.setVisibility(View.GONE);copy.setVisibility(View.GONE);preview.setVisibility(View.VISIBLE);expand.setVisibility(View.VISIBLE);}if(text.startsWith("Cast ended"))endViewer(text);});}
                 });
                 receiver=r;if(generation.get()!=token){r.close();receiver=null;return;}String value=CastSession.code(r.pairing());Bitmap matrix=qr(value);
-                runOnUiThread(()->{if(generation.get()!=token){if(matrix!=null)matrix.recycle();return;}code.setText(value);if(matrix!=null){qr.setImageBitmap(matrix);qr.setVisibility(View.VISIBLE);}copy.setVisibility(View.VISIBLE);status.setText("Waiting for sender • expires in 5 minutes");});
+                runOnUiThread(()->{if(generation.get()!=token){if(matrix!=null)matrix.recycle();return;}code.setText(r.pin());if(matrix!=null){qr.setImageBitmap(matrix);qr.setVisibility(View.VISIBLE);}copy.setVisibility(r.pin().isEmpty()?View.GONE:View.VISIBLE);status.setText("Waiting for sender • expires in 5 minutes");});
             }catch(Exception e){runOnUiThread(()->{if(generation.get()==token)endViewer("Could not open Cast viewer");});}
         });
     }
@@ -125,9 +125,20 @@ public final class CastActivity extends Activity {
         dialog.setContentView(l);dialog.setOnDismissListener(d->{fullViewer=null;fullPreview=null;});dialog.show();
         if(dialog.getWindow()!=null){dialog.getWindow().setLayout(-1,-1);dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);dialog.getWindow().setStatusBarColor(0xff201f1e);dialog.getWindow().setNavigationBarColor(0xff201f1e);}l.requestApplyInsets();
     }
+    private String scannedCast;
+    private void useScanned(String value){
+        scannedCast=value;
+        input.setText("");
+        input.setHint("QR ready");
+    }
     private void requestCapture(){
         if(viewer||requesting||CastCaptureService.active())return;
-        try{pendingPair=CastSession.code(CastSession.parse(input.getText().toString()));}catch(Exception e){message(e.getMessage());return;}
+        String entered=input.getText().toString();
+        if(entered.isEmpty()&&scannedCast!=null) pendingPair=scannedCast;
+        else if(entered.matches("[0-9]{6}")) pendingPair=entered;
+        else {message("Enter six digits or scan the viewer QR.");return;}
+        scannedCast=null;
+        input.setHint("Six digits");
         pendingRequest=CastSession.newRequestCode();requesting=true;buttons(true);
         try{MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);startActivityForResult(m.createScreenCaptureIntent(),REQUEST_CAPTURE);}
         catch(Exception e){requesting=false;pendingPair=null;buttons(false);message("Screen capture permission unavailable.");}
@@ -148,7 +159,7 @@ public final class CastActivity extends Activity {
                 opts.inSampleSize=1;while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>1800)opts.inSampleSize*=2;opts.inJustDecodeBounds=false;
                 Bitmap b;try(InputStream in=getContentResolver().openInputStream(uri)){b=BitmapFactory.decodeStream(in,null,opts);}
                 if(b==null)throw new IOException();int w=b.getWidth(),h=b.getHeight();int[] pixels=new int[w*h];b.getPixels(pixels,0,w,0,0,w,h);b.recycle();
-                BinaryBitmap image=new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w,h,pixels)));String val=new MultiFormatReader().decode(image).getText();CastSession.parse(val);runOnUiThread(()->input.setText(val));
+                BinaryBitmap image=new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w,h,pixels)));String val=new MultiFormatReader().decode(image).getText();CastSession.parse(val);runOnUiThread(()->useScanned(val));
             }catch(Exception e){runOnUiThread(()->message("No valid NearDrop Cast QR code in this image."));}});
         }
     }
@@ -163,7 +174,7 @@ public final class CastActivity extends Activity {
         if(isFinishing()||viewer||CastCaptureService.active())return;
         ScanSurface surface=new ScanSurface(this);
         scanner=new AlertDialog.Builder(this).setTitle("Scan NearDrop Cast QR").setView(surface).setNegativeButton("Cancel",null).create();
-        surface.result=value->{if(scanner!=null)scanner.dismiss();input.setText(value);};
+        surface.result=value->{if(scanner!=null)scanner.dismiss();useScanned(value);};
         scanner.setOnDismissListener(d->{surface.release();scanner=null;});scanner.show();
     }
     private class ScanSurface extends SurfaceView implements SurfaceHolder.Callback,Camera.PreviewCallback{

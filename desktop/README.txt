@@ -1,4 +1,4 @@
-NearDrop 0.4.1 • Windows x64
+NearDrop 0.4.2 • Windows x64
 ============================
 Private local file transfer for Windows and Android. No account or Internet needed.
 
@@ -7,9 +7,9 @@ Private local file transfer for Windows and Android. No account or Internet need
    Windows Firewall may request Java access; allow Private networks only if trusted.
    Open Settings > Network setup guide for operating system shortcuts.
 3. Receiver: pick a local IPv4 address and destination; click Start receiving.
-   Scan QR on Android, copy a private pairing code, or Find devices on sender.
-   Nearby discovery: type the receiver's displayed 12-digit hexadecimal code on
-   the sender; receiver must match the sender's 8-digit request code and approve.
+   Enter the six digits from Receive in Send, or scan the QR. Compare the
+   confirmation digits before approving. Use 0.4.2 on both devices.
+   In Cast, enter the six digits from Watch on the sharing device.
 4. Sender: choose/drop files, pair, then Start transfer. Receiver approves the
    exact file manifest. SHA-256 verifies each chunk and the final file.
 5. Pause or interrupt a transfer as needed. Pending queue is saved locally.
