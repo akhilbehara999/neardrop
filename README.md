@@ -1,12 +1,15 @@
-# NearDrop 0.4.4 preview
+# NearDrop 0.5.0 preview
 
-NearDrop shares files and clipboard text between nearby Windows and Android devices over Wi-Fi or a hotspot.
+NearDrop shares files and clipboard content between nearby Windows and Android devices over Wi-Fi or a hotspot.
 
-Use **0.4.4 on both devices** for six-digit pairing. Windows includes a native file picker, compact navigation and a transfer footer that closes on completion.
+Use **0.5.0 on both devices** for six-digit pairing. Install the same preview on both devices to use clipboard sync and incoming previews.
 
 - **Send** opens a QR invitation. On the other device, open **Receive** and scan it on Android or import the QR image on Windows. Alternatively, select a sender on the radar and enter the six digits shown on Send.
 - **Choose a device** by holding a file in the outgoing queue. The picker shows nearby devices running Receive. The whole selection is sent after pairing and confirmation. A long press on an Android received file prepares a new transfer.
-- **Clipboard** works with one paired receiver. In Send, choose Clipboard to send copied text or request text from the receiver. Keep Receive in the foreground. Confirm each operation. Only plain text up to 64 KiB is supported. No background clipboard monitoring.
+- **Clipboard** offers one-time text exchange or optional two-way sync. From Send choose Clipboard, start sync and approve it on the receiver. Only new changes are synchronized. Keep NearDrop open on Android. Leaving the activity or changing its page ends sync. Stop sync manually on either device or let it expire after five idle minutes.
+- **File browser** lets you select several items, see their total size and filter by category. Android lists private received files and uses the system picker for other sources. Windows displays thumbnails for supported photos. You can also drag queued files onto nearby receivers.
+- **System controls** include the Windows notification area menu, the installed Explorer shortcut, Android Share and a Receive tile you can add in Quick Settings. Windows requests the system backdrop where available. System appearance is read on launch unless overridden.
+- **Privacy** in Settings controls visibility and sender previews. Turning discovery off hides your device from automatic lists. Use the sender QR to pair. Discovery advertises a device label with battery level where available. Previews are off by default. If enabled, the other device sees up to 12 small photo thumbnails or text excerpts of up to 512 bytes before accepting. Treat previews as unverified hints.
 - **Confirm** — Compare the confirmation digits on both screens before approving. You only type the first code. If discovery is blocked, scan or import the QR instead. Keep codes and QR images private.
 
 [Previous release • 0.4.1 and SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.1-preview.1)
@@ -16,6 +19,10 @@ Use **0.4.4 on both devices** for six-digit pairing. Windows includes a native f
 - **Manual testing** — Try resizing the desktop window while pairing, switching tabs, and resuming a paused transfer. Physical-device testing is pending.
 
 To build the separate Android preview, set `NEARDROP_PREVIEW=1` with a dedicated signing key when running `android/build.sh`. Set the same flag and `NEARDROP_EXPECTED_CERT_SHA256` to the preview certificate digest when running `android/verify-release.sh`. The default build retains the original application ID.
+
+### Clipboard limits
+
+Sync supports plain text and links up to 64 KiB, basic HTML emphasis and images converted to PNG up to 2 MiB, scaled down to fit 1024 pixels. Sync replaces clipboard contents. It never types or pastes into an app. Android sensitive flags and common password or verification-code patterns are filtered during live sync. Detection is imperfect. Stop sync before copying anything private. One-time sharing remains available with explicit confirmation. Clipboard image files on Android are private, and the app removes old cached images on startup.
 
 ## Previous release • 0.4.0
 
@@ -34,7 +41,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 
 [Release notes and checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.0)
 
-## 0.4.4 interface
+## 0.5.0 interface
 
 **Windows actual app-code render (light)**
 
@@ -65,7 +72,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 - Nearby discovery on the same IPv4 subnet; verify the displayed code, compare the confirmation digits and approve the pairing. QR remains available if broadcasts are blocked.
 - Guided Wi-Fi and hotspot connection using system settings, without requiring an Internet service.
 - Resume interrupted files across receiver restarts: verified chunks and manifests are stored privately for seven days. The sender saves a queue and asks for a fresh pairing and receiver approval. Restarting does not automatically send a file.
-- Exact batch manifest approval, and optional adaptive parallel transfers of 2–3 large files. Sequential transfer is the default. No claim of improved real Wi-Fi speed without physical benchmarks.
+- Exact batch manifest approval, and optional adaptive parallel transfers of 2–3 large files. Adaptive parallel transfer is enabled for new installs. Saved preferences are preserved. Within a live approved batch, transient socket interruptions can retry up to three times with the same grant. If the receiver restarts or changes address, pair again and resume the queue. No claim of improved real Wi-Fi speed without physical benchmarks.
 - Android local transfer notification and foreground service for background/screen-lock use. Force close/task removal pauses the session and requires fresh pairing on reopen. Android 13+ notification permissions and device battery behavior apply.
 - Persistent local transfer history and Android Share menu support; received files can be exported or explicitly opened/shared.
 - ARM64, ARMv7, x86_64 and universal Android 9+ builds; Windows x64 portable package.

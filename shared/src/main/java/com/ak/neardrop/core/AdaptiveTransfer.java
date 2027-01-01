@@ -25,6 +25,7 @@ public final class AdaptiveTransfer {
         return new AdaptiveTransfer(maxStreams,Math.max(0,r.maxMemory()-(r.totalMemory()-r.freeMemory())));
     }
     public synchronized int window() {return Math.min(window,availableMemory<16*MIB?64*1024:MAX_WINDOW);}
+    synchronized void startParallel(){streams=Math.min(2,cap);}
     public synchronized int streams() {return streams;}
     public synchronized void observeWrite(int bytes,long nanos) {
         if(bytes<=0||nanos<=0)return;

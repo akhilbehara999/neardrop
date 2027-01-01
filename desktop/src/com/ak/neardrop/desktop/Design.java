@@ -50,7 +50,7 @@ final class Design {
         }
         private void advance(){
             float t=Math.max(0,1-(System.nanoTime()-start)/195_000_000f);
-            remaining=t*t*t;
+            remaining=t*t*t*(2.35f*t-1.35f);
             if(t==0)timer.stop();
             repaint();
         }
@@ -58,7 +58,7 @@ final class Design {
             if(remaining==0){super.paintChildren(raw);return;}
             Graphics2D g=(Graphics2D)raw.create();
             g.translate(0,remaining*7);
-            g.setComposite(AlphaComposite.SrcOver.derive(1-.35f*remaining));
+            g.setComposite(AlphaComposite.SrcOver.derive(1-.35f*Math.max(0,remaining)));
             super.paintChildren(g);
             g.dispose();
         }
@@ -159,7 +159,7 @@ final class Design {
     }
     static JPanel card(int pad){JPanel p=new JPanel(){
         @Override protected void paintComponent(Graphics raw){Graphics2D g=(Graphics2D)raw.create();aa(g);
-            g.setColor(WHITE);g.fillRoundRect(0,0,getWidth()-1,getHeight()-1,22,22);g.setColor(LINE);
+            g.setPaint(new GradientPaint(0,0,new Color(WHITE.getRed(),WHITE.getGreen(),WHITE.getBlue(),238),getWidth(),getHeight(),WHITE));g.fillRoundRect(0,0,getWidth()-1,getHeight()-1,22,22);g.setColor(LINE);
             g.drawRoundRect(0,0,getWidth()-1,getHeight()-1,22,22);g.dispose();super.paintComponent(raw);}
     };p.setOpaque(false);p.setBorder(new EmptyBorder(pad,pad,pad,pad));p.setLayout(new BorderLayout(10,10));return p;}
     static void aa(Graphics2D g){g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_ON);}

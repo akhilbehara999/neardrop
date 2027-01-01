@@ -16,6 +16,10 @@ public final class ReceivedProvider extends ContentProvider {
  }
  private File resolve(Uri uri)throws FileNotFoundException{
   List<String> segments=uri.getPathSegments();if(segments.isEmpty()||segments.size()>16)throw new FileNotFoundException();
+  if(segments.size()==2&&segments.get(0).equals(".clip")&&segments.get(1).matches("clip-[a-zA-Z0-9-]+[.]png")){
+   File image=new File(getContext().getCacheDir(),segments.get(1));
+   if(image.isFile()&&!java.nio.file.Files.isSymbolicLink(image.toPath()))return image;throw new FileNotFoundException();
+  }
   try{
    File root=new File(getContext().getFilesDir(),"received").getCanonicalFile(),f=root;
    for(String n:segments){

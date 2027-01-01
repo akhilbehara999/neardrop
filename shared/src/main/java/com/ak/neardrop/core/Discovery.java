@@ -128,6 +128,8 @@ public final class Discovery {
         private final int networkPrefix;
         private final SSLServerSocket pairServer;
         private final DatagramSocket udpListener, udpReply;
+        private volatile boolean visible=true;
+        public void visible(boolean on){visible=on;}
         private final AtomicBoolean closed = new AtomicBoolean(false);
         private final long expires = System.nanoTime() + LIFETIME_NS;
         // No unbounded approval queue: one task at a time, and no UI callback after close.
@@ -202,7 +204,7 @@ public final class Discovery {
                     DatagramPacket packet = new DatagramPacket(buf, buf.length);
                     try {
                         udpListener.receive(packet);
-                        if (packet.getLength() > MAX_PACKET || !sameSubnet(boundAddress, packet.getAddress(), networkPrefix)
+                        if (!visible || packet.getLength() > MAX_PACKET || !sameSubnet(boundAddress, packet.getAddress(), networkPrefix)
                                 || packet.getPort() < 1024) continue;
                         String query = new String(buf, 0, packet.getLength(), StandardCharsets.US_ASCII);
                         String nonce = queryNonce(query);
@@ -275,7 +277,7 @@ public final class Discovery {
             DataInputStream in = new DataInputStream(socket.getInputStream());
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             String protocol = readText(in, 24);
-            if ((connected!=null)!=JOIN.equals(protocol)) return;
+            if ((!visible&&connected==null)||(connected!=null)!=JOIN.equals(protocol)) return;
             if (PIN_MAGIC.equals(protocol)||JOIN.equals(protocol)) {
                 if (failures >= 5) return;
                 failures++;
@@ -587,7 +589,7 @@ public final class Discovery {
         for (int i = 0, n = 0; i < value.length() && n < 32; n++) {
             int c = value.codePointAt(i);
             i += Character.charCount(c);
-            if (Character.isLetterOrDigit(c) || c == ' ' || c == '-' || c == '_' || c == '.')
+            if (Character.isLetterOrDigit(c) || c == ' ' || c == '-' || c == '_' || c == '.' || c == '%')
                 b.appendCodePoint(c);
             else b.append(' ');
         }

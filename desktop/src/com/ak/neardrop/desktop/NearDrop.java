@@ -1,6 +1,8 @@
 package com.ak.neardrop.desktop;
 
 import com.ak.neardrop.core.Pairing;
+import com.ak.neardrop.core.ClipLink;
+import com.ak.neardrop.core.Previews;
 import com.ak.neardrop.core.TransferEngine;
 import com.ak.neardrop.core.Discovery;
 import com.ak.neardrop.core.TrustedDevices;
@@ -27,6 +29,152 @@ public final class NearDrop {
     private static Color INK = Design.INK, MUTED = Design.MUTED,
         PAPER = Design.CREAM, WHITE = Design.WHITE, MINT = Design.TEAL,
         LIGHT = Design.MINT;
+    private volatile ClipLink live;
+    private final JButton disconnect=Design.button("Stop sync","close",false);
+    private final JPanel targets=Design.stack();
+    private volatile String pcName="Windows PC";
+    private TrayIcon tray;
+    private boolean searching;
+    private String nearbyKey="";
+    private final javax.swing.Timer discoverTimer=new javax.swing.Timer(5500,e->loadTargets());
+    private void stopLink(){
+        ClipLink current=live;live=null;
+        if(current!=null)current.stop();
+        disconnect.setVisible(false);
+    }
+    private ClipLink consentLink(String host){
+        if(live!=null||sendCloseRequested)return null;
+        if(JOptionPane.showConfirmDialog(frame,"Sync new clipboard changes with "+host+"?\nText, links, formatting and images replace the other clipboard.\nAvoid copying secrets. Sync ends after 5 idle minutes or when the phone leaves NearDrop.",
+            "Clipboard sync",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return null;
+        final ClipLink[] ref=new ClipLink[1];
+        ref[0]=new ClipLink(new DesktopClipboard(()->{
+            if(live==ref[0]){stopLink();status.setText("Clipboard sync ended.");}
+        }));
+        live=ref[0];disconnect.setVisible(true);status.setText("Clipboard sync • "+host);
+        return live;
+    }
+    private ClipLink incomingLink(String host){
+        TransferEngine.Receiver session=receiver;
+        java.util.concurrent.CompletableFuture<ClipLink> result=new java.util.concurrent.CompletableFuture<>();
+        onUi(()->{
+            if(result.isDone()||receiver!=session||!receiveActive){result.complete(null);return;}
+            ClipLink approved=consentLink(host);
+            if((receiver!=session||!result.complete(approved))&&approved!=null)stopLink();
+        });
+        try{return result.get(55,java.util.concurrent.TimeUnit.SECONDS);}
+        catch(Exception e){result.complete(null);return null;}
+    }
+    private void loadTargets(){
+        if(searching||sending!=null||receiveActive||!targets.isShowing())return;
+        searching=true;
+        new Thread(()->{
+            try{
+                List<Discovery.Nearby> devices=Discovery.scan(1150);
+                onUi(()->{
+                    String key=devices.stream().map(d->d.host+d.name+d.fingerprint).collect(java.util.stream.Collectors.joining());
+                    if(nearbyKey.equals(key))return;
+                    nearbyKey=key;targets.removeAll();
+                    for(Discovery.Nearby d:devices){
+                        JButton item=Design.button(d.name+(trusted!=null&&trusted.matches(d)?"  ✓":""),"laptop",false);
+                        item.setToolTipText("Ready • "+d.host+" • Drop files here");
+                        item.addActionListener(e->pairNearby(d));
+                        item.setTransferHandler(new TransferHandler(){
+                            public boolean canImport(TransferSupport drop){
+                                return !pairingInProgress&&sending==null&&!receiveActive&&drop.isDataFlavorSupported(java.awt.datatransfer.DataFlavor.javaFileListFlavor);
+                            }
+                            public boolean importData(TransferSupport drop){
+                                if(!canImport(drop))return false;
+                                try{
+                                    List<?> payload=(List<?>)drop.getTransferable().getTransferData(java.awt.datatransfer.DataFlavor.javaFileListFlavor);
+                                    ArrayList<File> selection=new ArrayList<>();
+                                    for(Object file:payload)if(file instanceof File f)selection.add(f);
+                                    if(selection.isEmpty())return false;
+                                    int before=files.size();
+                                    if(!files.containsAll(selection))addFiles(selection);
+                                    if(files.isEmpty()||before==files.size()&&!files.containsAll(selection))return false;
+                                    onUi(()->pairNearby(d));return true;
+                                }catch(Exception e){return false;}
+                            }
+                        });
+                        targets.add(item);
+                    }
+                    targets.revalidate();targets.repaint();
+                });
+            }catch(Exception ignored){}finally{onUi(()->searching=false);}
+        },"Nearby receivers").start();
+    }
+    private void trayAction(PopupMenu popup,String name,Runnable action){
+        MenuItem option=new MenuItem(name);
+        option.addActionListener(e->onUi(action));popup.add(option);
+    }
+    private void restoreWindow(){
+        frame.setVisible(true);frame.setExtendedState(JFrame.NORMAL);frame.toFront();
+    }
+    private void integrate(){
+        if(frame==null)return;
+        if(SystemTray.isSupported())try{
+            PopupMenu popup=new PopupMenu();
+            trayAction(popup,"Open NearDrop",this::restoreWindow);
+            trayAction(popup,"Send files",()->{restoreWindow();go("send");});
+            trayAction(popup,"Receive",()->{restoreWindow();go("receive");});
+            trayAction(popup,"Pause transfer",()->{if(sending!=null)cancel.doClick();});
+            trayAction(popup,"Stop clipboard sync",this::stopLink);
+            trayAction(popup,"Exit",()->frame.dispatchEvent(new WindowEvent(frame,WindowEvent.WINDOW_CLOSING)));
+            tray=new TrayIcon(Design.brandImage(),"NearDrop",popup);tray.setImageAutoSize(true);
+            tray.addActionListener(e->onUi(this::restoreWindow));SystemTray.getSystemTray().add(tray);
+        }catch(Exception e){tray=null;}
+        if(!System.getProperty("os.name","").startsWith("Windows"))return;
+        applyBackdrop();
+        new Thread(()->{
+            String root=System.getenv("SystemRoot");
+            if(root==null)return;
+            try{
+                // Read the local battery once. Desktop PCs may have no battery.
+                Process p=new ProcessBuilder(root+"\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","-NoProfile","-NonInteractive","-Command",
+                    "(Get-CimInstance Win32_Battery | Select-Object -First 1).EstimatedChargeRemaining").start();
+                if(!p.waitFor(4,java.util.concurrent.TimeUnit.SECONDS))p.destroyForcibly();
+                else{
+                    String n=new String(p.getInputStream().readNBytes(32)).trim();
+                    if(n.matches("[0-9]{1,2}|100"))pcName="Windows PC "+n+"%";
+                }
+            }catch(Exception ignored){}
+        },"Local battery").start();
+    }
+    private void applyBackdrop(){
+        if(frame==null||!frame.isDisplayable())return;
+        try{
+            Class<?> api=Class.forName("com.formdev.flatlaf.ui.FlatNativeWindowsLibrary");
+            if(!Boolean.TRUE.equals(api.getMethod("isLoaded").invoke(null)))return;
+            long hwnd=(Long)api.getMethod("getHWND",Window.class).invoke(null,frame);
+            api.getMethod("dwmSetWindowAttributeBOOL",long.class,int.class,boolean.class).invoke(null,hwnd,20,state.dark);
+            // DWMWA_SYSTEMBACKDROP_TYPE, transient acrylic on supported Windows 11 builds.
+            api.getMethod("dwmSetWindowAttributeDWORD",long.class,int.class,int.class).invoke(null,hwnd,38,3);
+        }catch(ReflectiveOperationException|LinkageError ignored){}
+    }
+    private void cleanCache(){
+        File dir=new File(stateRoot,"clipboard");
+        if(java.nio.file.Files.isSymbolicLink(dir.toPath()))return;
+        File[] items=dir.listFiles();
+        if(items!=null)for(File f:items){
+            if(ClipboardShare.isClipboardFile(f.getName())&&f.lastModified()<System.currentTimeMillis()-86400000L
+                &&state.queue.stream().noneMatch(e->e.file.equals(f)))f.delete();
+        }
+    }
+    private void completion(){
+        if(tray!=null)tray.displayMessage("NearDrop","Transfer verified",TrayIcon.MessageType.INFO);
+        if(frame==null||!frame.isShowing())return;
+        JLabel check=label("✓",28,true);check.setForeground(MINT);
+        JLayeredPane layer=frame.getLayeredPane();layer.add(check,JLayeredPane.POPUP_LAYER);
+        long start=System.nanoTime();
+        javax.swing.Timer anim=new javax.swing.Timer(16,null);
+        anim.addActionListener(e->{
+            float t=Math.min(1,(System.nanoTime()-start)/950000000f);
+            check.setBounds(layer.getWidth()-70,layer.getHeight()-58-(int)(12*Math.sin(t*Math.PI)),44,44);
+            check.setFont(Design.font(18+(int)(16*Math.sin(t*Math.PI)),true));
+            if(t==1){anim.stop();layer.remove(check);layer.repaint();}
+        });anim.start();
+    }
+
     private final JFrame frame;
     private final LocalState state;
     private final JPanel rootPanel;
@@ -95,7 +243,7 @@ public final class NearDrop {
         this.state=state;
         stateRoot=state.path==null?new File(System.getProperty("java.io.tmpdir"),"neardrop-preview-"+UUID.randomUUID()):state.path.getParentFile();
         TrustedDevices loaded=null;try{loaded=new TrustedDevices(new File(stateRoot,"trusted"));}catch(IOException ex){/* No saved-device trust when storage is unavailable. */}trusted=loaded;
-        frame=preview?null:new JFrame("NearDrop v0.4.4");
+        frame=preview?null:new JFrame("NearDrop v0.5.0");
         if(state.destination!=null&&state.destination.isDirectory()&&state.destination.canWrite())directory=state.destination;
         for(LocalState.Entry e:state.queue){
             if(files.stream().noneMatch(f->queueEntries.get(f).name.equalsIgnoreCase(e.name))){files.add(e.file);queueEntries.put(e.file,e);}
@@ -105,7 +253,7 @@ public final class NearDrop {
         frame.addWindowListener(new WindowAdapter() { @Override public void windowClosing(WindowEvent e) {
             if(sendCloseRequested)return;
             sendCloseRequested=true;if(sending!=null)sending.set(true);
-            endInvite();closeReceiver();persistState();
+            stopLink();endInvite();closeReceiver();persistState();
             Thread worker=sendThread;
             if(worker!=null&&worker.isAlive()){
                 frame.setTitle("NearDrop — saving transfer queue…");
@@ -118,7 +266,7 @@ public final class NearDrop {
         JLabel brand=new JLabel("NearDrop",new Design.Symbol("brand",MINT,40),SwingConstants.LEFT);brand.setFont(Design.font(21,true));brand.setForeground(INK);brand.setIconTextGap(12);sidebar.add(brand);sidebar.add(Box.createVerticalStrut(30));
         String[][] nav={{"Home","home"},{"Send","send"},{"Receive","receive"},{"Transfers","transfer"},{"Settings","settings"}};
         for(String[] n:nav){JButton btn=Design.nav(n[0],n[1]);String name=n[0].toLowerCase(Locale.ROOT);navItems.put(name,btn);btn.addActionListener(e->go(name));sidebar.add(btn);sidebar.add(Box.createVerticalStrut(4));}
-        sidebar.add(Box.createVerticalGlue());JSeparator sep=new JSeparator();sep.setMaximumSize(new Dimension(Integer.MAX_VALUE,1));sidebar.add(sep);sidebar.add(Box.createVerticalStrut(14));sidebar.add(networkStatus);JLabel version=label("Offline sharing  ·  v0.4.4",12,false);
+        sidebar.add(Box.createVerticalGlue());JSeparator sep=new JSeparator();sep.setMaximumSize(new Dimension(Integer.MAX_VALUE,1));sidebar.add(sep);sidebar.add(Box.createVerticalStrut(14));sidebar.add(networkStatus);JLabel version=label("Offline sharing  ·  v0.5.0",12,false);
         sidebar.add(version);
         main.setLayout(new BorderLayout(){
             private Boolean compact;
@@ -153,7 +301,10 @@ public final class NearDrop {
         page.setOpaque(false);page.add(homePage(),"home");page.add(sendPage(),"send");page.add(receivePage(),"receive");page.add(transfersPage(),"transfers");page.add(settingsPage(),"settings");
         JScrollPane viewport=new JScrollPane(page);viewport.setBorder(new EmptyBorder(0,0,0,0));viewport.getViewport().setBackground(PAPER);viewport.getVerticalScrollBar().setUnitIncrement(18);
         work.add(viewport,BorderLayout.CENTER);
-        JPanel footer=Design.card(10);JPanel f=Design.stack();f.add(status);progress.setForeground(MINT);progress.setStringPainted(false);progress.setPreferredSize(new Dimension(0,6));progress.setMaximumSize(new Dimension(Integer.MAX_VALUE,6));progressControls=Design.stack();progressControls.add(Box.createVerticalStrut(6));progressControls.add(progress);progressControls.add(Box.createVerticalStrut(4));JPanel details=new JPanel(new BorderLayout());details.setOpaque(false);
+        JPanel footer=Design.card(10);JPanel f=Design.stack();JPanel footerLine=new JPanel(new BorderLayout());footerLine.setOpaque(false);
+        footerLine.add(status);disconnect.setVisible(false);
+        disconnect.addActionListener(e->stopLink());footerLine.add(disconnect,BorderLayout.EAST);
+        f.add(footerLine);progress.setForeground(MINT);progress.setStringPainted(false);progress.setPreferredSize(new Dimension(0,6));progress.setMaximumSize(new Dimension(Integer.MAX_VALUE,6));progressControls=Design.stack();progressControls.add(Box.createVerticalStrut(6));progressControls.add(progress);progressControls.add(Box.createVerticalStrut(4));JPanel details=new JPanel(new BorderLayout());details.setOpaque(false);
         details.add(speed);details.add(cancel,BorderLayout.EAST);progressControls.add(details);progressControls.setVisible(false);f.add(progressControls);footer.add(f);work.add(footer,BorderLayout.SOUTH);
         main.add(work,BorderLayout.CENTER);
         if(frame!=null){frame.setContentPane(main);frame.setMinimumSize(new Dimension(960,650));Rectangle available=GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
@@ -167,7 +318,7 @@ public final class NearDrop {
         directoryLabel.setText(directory.getAbsolutePath());settingsFolder.setText(directory.getAbsolutePath());
         receivingButtons(false);
         cancel.setText("Pause");cancel.addActionListener(e -> { if (sending != null) { sending.set(true); status.setText("Pausing securely…"); } });
-        if(frame!=null)frame.setVisible(true);
+        if(frame!=null){frame.setVisible(true);integrate();cleanCache();}
     }
     private final JLabel senderPin=label("",26,true);
     private final JPanel radarHost=Design.stack();
@@ -194,16 +345,17 @@ public final class NearDrop {
         qr.setText("Creating code…");
         new Thread(()->{
             try{
-                Discovery.Advertiser next=Discovery.invite(choice.address,"NearDrop Windows",
+                Discovery.Advertiser next=Discovery.invite(choice.address,pcName,
                     (name,host,code)->approveConnection(name,host,code,epoch),
                     p->onUi(()->{if(epoch==generation&&sending==null)setPair(p.encode());}));
+                next.visible(state.visible);
                 ImageIcon picture;
                 try{picture=qrImage(next.invitation());}catch(Exception e){picture=null;}
                 ImageIcon image=picture;
                 onUi(()->{
                     if(epoch!=generation){next.close();return;}
                     invite=next;qr.setText(image==null?"Use the six digits":"");
-                    qr.setIcon(image);senderPin.setText(next.pin());
+                    qr.setIcon(image);senderPin.setText(state.visible?next.pin():"QR only");
                 });
             }catch(Exception failure){onUi(()->{if(epoch==generation)qr.setText("Check Wi-Fi or find devices");});}
         },"Sender QR").start();
@@ -246,7 +398,7 @@ public final class NearDrop {
         JDialog waiting=pane.createDialog(frame,"Connect to sender");
         new Thread(()->{
             boolean ok=false;
-            try{Discovery.join(r.pairing(),"NearDrop Windows",sender,code,request,cancelJoin);ok=true;}catch(Exception ignored){}
+            try{Discovery.join(r.pairing(),pcName,sender,code,request,cancelJoin);ok=true;}catch(Exception ignored){}
             boolean success=ok;
             onUi(()->{
                 waiting.dispose();
@@ -283,10 +435,20 @@ public final class NearDrop {
         try{return answer.get(70,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception e){answer.complete(null);return null;}
     }
     private void clipboardMenu(){
+        if(live!=null){stopLink();return;}
         if(recipients.size()!=1||receiveActive){error("Pair with one receiver first. Scan the sender QR from Receive.");return;}
         Pairing pair=recipients.values().iterator().next();
         int which=JOptionPane.showOptionDialog(frame,"Exchange plain text with "+pair.host+" once.","Linked clipboard",
-                JOptionPane.DEFAULT_OPTION,JOptionPane.PLAIN_MESSAGE,null,new String[]{"Send copied text","Get copied text","Cancel"},null);
+                JOptionPane.DEFAULT_OPTION,JOptionPane.PLAIN_MESSAGE,null,new String[]{"Send copied text","Get copied text","Start sync","Cancel"},null);
+        if(which==2){
+            ClipLink link=consentLink(pair.host);
+            if(link!=null)new Thread(()->{
+                try{TransferEngine.sync(pair,link);}
+                catch(Exception e){onUi(()->status.setText("Sync ended. Check pairing and approval."));}
+                finally{onUi(()->{if(live==link)stopLink();});}
+            },"Clipboard sync").start();
+            return;
+        }
         if(which!=0&&which!=1)return;
         try{
             String offer=which==0?localClip():null;
@@ -307,7 +469,8 @@ public final class NearDrop {
 
     private void go(String name){
         if(frame!=null){
-            if(!name.equals("send"))endInvite();
+            if(!name.equals("send")){endInvite();discoverTimer.stop();}
+            else{discoverTimer.start();onUi(this::loadTargets);}
             if(name.equals("send")){
                 if(busyReceiver){status.setText("Wait for Receive to start, then switch to Send.");return;}
                 if(receiveActive){
@@ -381,17 +544,6 @@ public final class NearDrop {
             name.setText(item.name);
             info.add(name);
             info.add(label(item.direction+"  •  "+new java.text.SimpleDateFormat("MMM d, yyyy   HH:mm").format(new Date(item.date)),13,false));
-            MouseAdapter hold=new MouseAdapter(){
-                final javax.swing.Timer timer=new javax.swing.Timer(480,e->findNearby());
-                public void mousePressed(MouseEvent e){
-                    if(SwingUtilities.isLeftMouseButton(e)&&sending==null){timer.setRepeats(false);timer.restart();}
-                }
-                public void mouseReleased(MouseEvent e){timer.stop();}
-                public void mouseExited(MouseEvent e){timer.stop();}
-            };
-            for(JComponent target:new JComponent[]{row,info,name}){
-                target.addMouseListener(hold);target.setToolTipText("Hold to choose a receiver for all queued files");
-            }
             row.add(info);
             row.add(label(formatBytes(item.size),14,false),BorderLayout.EAST);
             return row;
@@ -436,9 +588,21 @@ public final class NearDrop {
         list.add(setting("Save received files",settingsFolder,change));
 
         JCheckBox night=new JCheckBox("Dark mode",state.dark);
-        night.addActionListener(e->{state.dark=night.isSelected();persistState();changeTheme(state.dark);});
+        night.addActionListener(e->{state.follow=false;state.dark=night.isSelected();persistState();changeTheme(state.dark);});
         list.add(setting("Appearance",label("Change the colors across NearDrop.",14,false),night));
 
+        JButton system=Design.button("Use system","settings",false);
+        system.addActionListener(e->{state.follow=true;state.dark=systemDark();night.setSelected(state.dark);changeTheme(state.dark);persistState();});
+        list.add(setting("System theme",label("Follow Windows appearance on launch.",14,false),system));
+        JCheckBox visible=new JCheckBox("Discoverable",state.visible);
+        visible.addActionListener(e->{
+            state.visible=visible.isSelected();persistState();
+            if(advert!=null){advert.visible(state.visible);discoveryCode.setText(state.visible?advert.pin():"");}
+        });
+        list.add(setting("Visibility",label("When hidden, connect by scanning the sender QR.",14,false),visible));
+        JCheckBox previews=new JCheckBox("Send previews",state.previews);
+        previews.addActionListener(e->{state.previews=previews.isSelected();persistState();});
+        list.add(setting("Before acceptance",label("Include small image and text samples with file offers.",14,false),previews));
         parallelSettings=new JCheckBox("Parallel transfers",state.parallel);
         parallelSettings.addActionListener(e->setParallel(parallelSettings.isSelected()));
         list.add(setting("Transfer speed",label("Send several large files at once when possible.",14,false),parallelSettings));
@@ -453,7 +617,7 @@ public final class NearDrop {
         list.add(setting("Pairing",label("Review or forget saved receivers.",14,false),manage));
         JButton update=Design.button("Check for updates","transfer",false);
         update.addActionListener(e->checkUpdates());
-        list.add(setting("NearDrop 0.4.4",label("Checking GitHub requires internet access.",14,false),update));
+        list.add(setting("NearDrop 0.5.0",label("Checking GitHub requires internet access.",14,false),update));
         p.add(list);
         return p;
     }
@@ -479,7 +643,7 @@ public final class NearDrop {
         JList<String> list=new JList<>(items);list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);list.setSelectedIndex(0);
         JPanel panel=Design.stack();panel.add(label("Saved receiver identities",18,true));panel.add(label("Every transfer still needs approval.",13,false));panel.add(new JScrollPane(list));
         if(JOptionPane.showOptionDialog(frame,panel,"Trusted devices",JOptionPane.DEFAULT_OPTION,JOptionPane.PLAIN_MESSAGE,null,new Object[]{"Forget selected","Close"},"Close")==0&&list.getSelectedIndex()>=0){
-            try{trusted.forget(entries.get(list.getSelectedIndex()).fingerprint);recipients.clear();pairInput.setText("");pairState.setText("No device paired");refreshSendReady();status.setText("Device forgotten. Pair and verify again.");}catch(IOException ex){error("Could not update trusted devices.");}
+            try{trusted.forget(entries.get(list.getSelectedIndex()).fingerprint);stopLink();recipients.clear();pairInput.setText("");pairState.setText("No device paired");refreshSendReady();status.setText("Device forgotten. Pair and verify again.");}catch(IOException ex){error("Could not update trusted devices.");}
         }
     }
     private void diagnostics(){
@@ -493,7 +657,7 @@ public final class NearDrop {
         if(JOptionPane.showConfirmDialog(frame,"Connect to GitHub to check for a newer NearDrop release? This is optional; file sharing works offline.","Check for updates",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
         status.setText("Checking GitHub release metadata…");
         new Thread(()->{try{
-            com.ak.neardrop.core.UpdateManager.Release r=com.ak.neardrop.core.UpdateManager.check("0.4.4","Windows-x64-Setup.exe");
+            com.ak.neardrop.core.UpdateManager.Release r=com.ak.neardrop.core.UpdateManager.check("0.5.0","Windows-x64-Setup.exe");
             onUi(()->{status.setText("Update check complete");if(!r.isNewer){JOptionPane.showMessageDialog(frame,"No newer compatible release found.","Updates",JOptionPane.INFORMATION_MESSAGE);return;}
                 if(JOptionPane.showConfirmDialog(frame,"Version "+r.version+(r.prerelease?" (preview)":"")+"\n"+formatBytes(r.sizeBytes)+"\nDownload and verify the release? It will not install automatically.","Updates",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
                 AtomicBoolean cancelled=new AtomicBoolean();JDialog dlg=new JDialog(frame,"Verifying update",false);dlg.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);JButton cancelDownload=Design.button("Cancel","close",false);cancelDownload.addActionListener(e->{cancelled.set(true);dlg.dispose();});JPanel panel=Design.stack();panel.add(label("Downloading and checking SHA-256…",15,true));panel.add(cancelDownload);dlg.setContentPane(panel);dlg.pack();dlg.setLocationRelativeTo(frame);dlg.setVisible(true);
@@ -563,11 +727,15 @@ public final class NearDrop {
         clearDevices.setBorder(new EmptyBorder(4,7,4,7));
         pairedRow.add(clearDevices,BorderLayout.EAST);
         pc.add(pairedRow);
-        JCheckBox multi=new JCheckBox("Send to multiple receivers",false);multi.setOpaque(false);multi.addActionListener(e->{if(sending!=null){multi.setSelected(multipleRecipients);return;}multipleRecipients=multi.isSelected();recipients.clear();pairInput.setText("");pairState.setText("No device paired");pairDetail.setText(multipleRecipients?"Pair each receiver (up to 8).":"Pair one receiver.");refreshSendReady();startInvite();});pc.add(multi);
-        clearDevices.addActionListener(e->{if(sending==null){recipients.clear();pairInput.setText("");pairState.setText("No device paired");pairDetail.setText("Find devices or share your QR.");refreshSendReady();startInvite();}});pair.add(pc);nearby.addActionListener(e->findNearby());
+        JScrollPane available=new JScrollPane(targets);
+        available.setBorder(null);available.setOpaque(false);available.getViewport().setOpaque(false);
+        available.setPreferredSize(new Dimension(290,52));available.setMaximumSize(new Dimension(Integer.MAX_VALUE,88));
+        pc.add(available);
+        JCheckBox multi=new JCheckBox("Send to multiple receivers",false);multi.setOpaque(false);multi.addActionListener(e->{if(sending!=null){multi.setSelected(multipleRecipients);return;}multipleRecipients=multi.isSelected();stopLink();recipients.clear();pairInput.setText("");pairState.setText("No device paired");pairDetail.setText(multipleRecipients?"Pair each receiver (up to 8).":"Pair one receiver.");refreshSendReady();startInvite();});pc.add(multi);
+        clearDevices.addActionListener(e->{if(sending==null){stopLink();recipients.clear();pairInput.setText("");pairState.setText("No device paired");pairDetail.setText("Find devices or share your QR.");refreshSendReady();startInvite();}});pair.add(pc);nearby.addActionListener(e->findNearby());
         outer.add(main,BorderLayout.CENTER);outer.add(pair,BorderLayout.EAST);
         pickFiles.addActionListener(e->{
-            File[] chosenFiles=Design.chooseFiles(frame,"Choose files to send",true);
+            File[] chosenFiles=Library.choose(frame);
             if(chosenFiles.length>0)addFiles(Arrays.asList(chosenFiles));
         });
         send.addActionListener(e->sendFiles());updateFiles();return outer;
@@ -575,7 +743,7 @@ public final class NearDrop {
     private void setPair(String code){
         Pairing pairing=Pairing.parse(code);
         if(!multipleRecipients){
-            recipients.clear();
+            stopLink();recipients.clear();
             endInvite();
             qr.setText("Receiver selected");
             qr.setPreferredSize(new Dimension(225,42));
@@ -632,6 +800,29 @@ public final class NearDrop {
         for(File f:files){LocalState.Entry entry=queueEntries.get(f);long size=entry==null?f.length():entry.size;total+=size;JPanel row=new JPanel(new BorderLayout(10,0));row.setBackground(PAPER);row.setBorder(new EmptyBorder(8,12,8,8));
             JPanel info=Design.stack();JLabel name=new JLabel(queuedName(f),new Design.Symbol(queuedName(f).toLowerCase(Locale.ROOT).matches(".*\\.(png|jpg|jpeg|webp|gif|zip)$")?"image":"file",INK,28),SwingConstants.LEFT);name.setForeground(INK);name.setFont(Design.font(14,true));name.setToolTipText(f.getAbsolutePath());info.add(name);
             if(sending!=null){JProgressBar bar=new JProgressBar(0,1000);bar.setForeground(MINT);bar.setMaximumSize(new Dimension(Integer.MAX_VALUE,8));bar.setPreferredSize(new Dimension(0,8));JLabel caption=label("Waiting…",11,false);info.add(bar);info.add(caption);rowBars.put(queuedName(f),bar);rowCaptions.put(queuedName(f),caption);RowState t=tracked.get(queuedName(f));if(t!=null)setRowProgress(queuedName(f),t);}
+            Library.thumbnail(f,name,32);
+            name.setTransferHandler(new TransferHandler(){
+                protected java.awt.datatransfer.Transferable createTransferable(JComponent component){
+                    List<File> snapshot=new ArrayList<>(files);
+                    return new java.awt.datatransfer.Transferable(){
+                        public java.awt.datatransfer.DataFlavor[] getTransferDataFlavors(){return new java.awt.datatransfer.DataFlavor[]{java.awt.datatransfer.DataFlavor.javaFileListFlavor};}
+                        public boolean isDataFlavorSupported(java.awt.datatransfer.DataFlavor flavor){return java.awt.datatransfer.DataFlavor.javaFileListFlavor.equals(flavor);}
+                        public Object getTransferData(java.awt.datatransfer.DataFlavor flavor)throws java.awt.datatransfer.UnsupportedFlavorException{
+                            if(!isDataFlavorSupported(flavor))throw new java.awt.datatransfer.UnsupportedFlavorException(flavor);
+                            return snapshot;
+                        }
+                    };
+                }
+                public int getSourceActions(JComponent source){return COPY;}
+            });
+            name.addMouseMotionListener(new MouseMotionAdapter(){
+                public void mouseDragged(MouseEvent event){
+                    if(sending!=null)return;
+                    TransferHandler drag=name.getTransferHandler();
+                    if(name.getIcon() instanceof ImageIcon icon)drag.setDragImage(icon.getImage());
+                    drag.exportAsDrag(name,event,TransferHandler.COPY);
+                }
+            });
             MouseAdapter hold=new MouseAdapter(){
                 final javax.swing.Timer timer=new javax.swing.Timer(480,e->findNearby());
                 public void mousePressed(MouseEvent e){
@@ -752,8 +943,8 @@ public final class NearDrop {
         wait.setContentPane(content);wait.pack();wait.setLocationRelativeTo(frame);wait.setVisible(true);
         new Thread(()->{
             try{
-                Discovery.VerifiedConnection verified=remembered?null:Discovery.byPin(device,code,"NearDrop Windows",request,dismissed);
-                Pairing p=remembered?Discovery.connectTrusted(device,trusted,"NearDrop Windows",request,dismissed):verified.pairing;
+                Discovery.VerifiedConnection verified=remembered?null:Discovery.byPin(device,code,pcName,request,dismissed);
+                Pairing p=remembered?Discovery.connectTrusted(device,trusted,pcName,request,dismissed):verified.pairing;
                 onUi(()->{wait.dispose();if(!dismissed.get()){finishPairing();setPair(p.encode());pairState.setText(recipients.size()+" verified receiver(s)");pairDetail.setText("Receiver approved this verified device.");
                     if(verified!=null&&trusted!=null&&JOptionPane.showConfirmDialog(frame,"Remember "+verified.name+" for faster future pairing? All transfers still require approval.","Trusted device",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION){try{trusted.rememberVerified(verified);}catch(IOException ex){error("Device was paired, but its identity could not be saved.");}}
                 }});
@@ -819,7 +1010,7 @@ public final class NearDrop {
             try{
                 TransferEngine.Receiver r=TransferEngine.listen(picked.address,directory,listener(true));
                 if(sendCloseRequested){r.close();return;}receiver=r;
-                String nearbyCode=null;try{advert=Discovery.advertise(r.pairing(),"NearDrop Windows",this::approvePair,new File(stateRoot,"identity"));nearbyCode=advert.pin();}
+                String nearbyCode=null;try{advert=Discovery.advertise(r.pairing(),pcName,this::approvePair,new File(stateRoot,"identity"));advert.visible(state.visible);nearbyCode=state.visible?advert.pin():null;}
                 catch(Exception e){/* QR/manual pairing still available. */}
                 String nc=nearbyCode;
                 onUi(()->{if(receiver!=r)return;busyReceiver=false;receivingButtons(true);
@@ -831,6 +1022,7 @@ public final class NearDrop {
         },"neardrop-listen").start();
     }
     private void closeReceiver(){
+        stopLink();
         Discovery.Advertiser a=advert;advert=null;if(a!=null)try{a.close();}catch(Exception ignored){}
         TransferEngine.Receiver r=receiver;receiver=null;if(r!=null)try{r.close();}catch(Exception ignored){}
     }
@@ -857,6 +1049,9 @@ public final class NearDrop {
         pairInput.setEditable(!active);updateFiles();cancel.setEnabled(active);start.setEnabled(!active&&!receiveActive);
     }
     private boolean approveFiles(List<String> descriptions,List<String> names,List<Long> sizes){
+        return approveFiles(descriptions,names,sizes,Collections.emptyList());
+    }
+    private boolean approveFiles(List<String> descriptions,List<String> names,List<Long> sizes,List<TransferEngine.Offer> offers){
         final AtomicBoolean accepted=new AtomicBoolean();
         Runnable ask=()->{
             if(receiver==null&&!busyReceiver)return;
@@ -866,6 +1061,18 @@ public final class NearDrop {
             JPanel panel=Design.stack();panel.add(label("Receive exactly "+descriptions.size()+" listed file(s)?",17,true));
             panel.add(label("Destination: "+directory.getAbsolutePath(),13,false));panel.add(Box.createVerticalStrut(8));panel.add(sc);
             panel.add(Box.createVerticalStrut(8));panel.add(label("Matching interrupted files can resume from verified data.",13,false));
+            if(offers.stream().anyMatch(o->o.preview!=null)){
+                panel.add(label("Sender previews • select a file to inspect",13,true));
+                JLabel hint=label("",14,false);hint.putClientProperty("html.disable",true);
+                panel.add(hint);
+                filesView.addListSelectionListener(e->{
+                    int index=filesView.getSelectedIndex();if(index<0)return;
+                    byte[] sample=offers.get(index).preview;
+                    hint.setIcon(sample!=null&&sample.length==12288?Library.icon(sample,72):null);
+                    hint.setText(sample==null?"No preview":sample.length==12288?"":Previews.excerpt(sample).replaceAll("(?s)^(.{60}).+$","$1…"));
+                });
+                filesView.setSelectedIndex(0);
+            }
             accepted.set(JOptionPane.showConfirmDialog(frame,panel,"Incoming transfer approval",JOptionPane.YES_NO_OPTION,JOptionPane.QUESTION_MESSAGE)==JOptionPane.YES_OPTION);
             if(accepted.get()&&(receiver!=null||busyReceiver)){resetProgress();for(int i=0;i<names.size();i++)tracked.put(names.get(i),new RowState(sizes.get(i)));go("receive");rebuildIncoming();status.setText("Accepted · "+names.size()+" exact file(s)");}
             else accepted.set(false);
@@ -875,12 +1082,14 @@ public final class NearDrop {
     }
     private TransferEngine.Listener listener(boolean incoming){
         return new TransferEngine.Listener(){
+            public ClipLink link(String host){return incoming?incomingLink(host):null;}
+            public byte[] preview(File file,String name){return state.previews?Library.sample(file,name):null;}
             public String clipboard(String host,String offer){return incoming?receiveClip(host,offer):null;}
             public boolean accept(String name,long bytes){return !incoming||approveFiles(Collections.singletonList(name+"  ·  "+formatBytes(bytes)),Collections.singletonList(name),Collections.singletonList(bytes));}
             public boolean acceptBatch(List<TransferEngine.Offer> offers){
                 if(!incoming)return true;List<String> desc=new ArrayList<>(),names=new ArrayList<>();List<Long> sizes=new ArrayList<>();
                 for(TransferEngine.Offer offer:offers){names.add(offer.name);sizes.add(offer.bytes);desc.add(offer.name+"  ·  "+formatBytes(offer.bytes)+"  ·  "+offer.sha256.substring(0,12));}
-                return approveFiles(desc,names,sizes);
+                return approveFiles(desc,names,sizes,offers);
             }
             public TransferEngine.DuplicatePolicy duplicate(TransferEngine.Offer offer,File existing){
                 if(!incoming)return TransferEngine.DuplicatePolicy.RENAME;
@@ -925,13 +1134,16 @@ public final class NearDrop {
         progress.setValue(finished==tracked.size()&&!tracked.isEmpty()?1000:Math.min(999,fraction));
         if(progress.getValue()==1000 && (sending==null || recipients.size()<=1)){
             progressControls.setVisible(false);
+            completion();
             status.setText("Transfer complete  •  "+finished+" verified  •  "+formatBytes(all));
         }
         long now=System.nanoTime();if(lastTime==0||combined<lastBytes){lastTime=now;lastBytes=combined;}
         if(now-lastTime>300_000_000L||done==total){
             double rate=(combined-lastBytes)*1e9/Math.max(1,now-lastTime);
-            speed.setText(finished+"/"+tracked.size()+" verified · "+formatBytes(combined)+" / "+formatBytes(all)+" · "+formatBytes((long)rate)+"/s");lastBytes=combined;lastTime=now;
-        }else speed.setText(finished+"/"+tracked.size()+" verified · "+formatBytes(combined)+" / "+formatBytes(all));
+            String eta=rate>0&&all>combined?" • "+(long)Math.ceil((all-combined)/rate)+"s left":"";
+            speed.setText(finished+"/"+tracked.size()+" verified · "+formatBytes(combined)+" / "+formatBytes(all)+" · "+formatBytes((long)rate)+"/s"+eta);
+            if(tray!=null)tray.setToolTip("NearDrop • "+fraction/10+"%"+eta);lastBytes=combined;lastTime=now;
+        }else if(speed.getText().isEmpty())speed.setText(finished+"/"+tracked.size()+" verified · "+formatBytes(combined)+" / "+formatBytes(all));
     }
     private void record(String direction,String name,long bytes,File file){state.record(direction,name,bytes,file);persistState();reloadHistory();}
     private void refreshAddresses(){
@@ -1039,6 +1251,15 @@ public final class NearDrop {
             localFile.delete();
         } finally {f1.delete();f2.delete();temp.delete();}
     }
+    private static boolean systemDark(){
+        if(!System.getProperty("os.name","").startsWith("Windows"))return false;
+        try{
+            Process p=new ProcessBuilder(System.getenv("SystemRoot")+"\\System32\\reg.exe","query",
+                "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize","/v","AppsUseLightTheme").start();
+            if(!p.waitFor(900,java.util.concurrent.TimeUnit.MILLISECONDS)){p.destroyForcibly();return false;}
+            return new String(p.getInputStream().readNBytes(2048)).trim().endsWith("0x0");
+        }catch(Exception ignored){return false;}
+    }
     private static void setupTheme(boolean dark){
         try{
             UIManager.setLookAndFeel(dark?"com.formdev.flatlaf.FlatDarkLaf":"com.formdev.flatlaf.FlatLightLaf");
@@ -1063,7 +1284,7 @@ public final class NearDrop {
     }
     private void changeTheme(boolean dark){
         Color[] previous=Design.colors();setupTheme(dark);SwingUtilities.updateComponentTreeUI(rootPanel);
-        Design.recolor(rootPanel,previous);for(JButton n:navItems.values())if(n.isSelected()){n.setForeground(Design.TEAL);if(n.getIcon() instanceof Design.Symbol){Design.Symbol sym=(Design.Symbol)n.getIcon();n.setIcon(new Design.Symbol(sym.type,Design.TEAL,sym.size));}}rootPanel.repaint();updateFiles();rebuildIncoming();
+        applyBackdrop();Design.recolor(rootPanel,previous);for(JButton n:navItems.values())if(n.isSelected()){n.setForeground(Design.TEAL);if(n.getIcon() instanceof Design.Symbol){Design.Symbol sym=(Design.Symbol)n.getIcon();n.setIcon(new Design.Symbol(sym.type,Design.TEAL,sym.size));}}rootPanel.repaint();updateFiles();rebuildIncoming();
     }
     private static LocalState loadState(boolean preview){
         try{return LocalState.load(preview);}catch(IOException e){try{LocalState state=LocalState.load((File)null);state.warning="Local saved state could not be read.";return state;}catch(IOException impossible){throw new IllegalStateException(impossible);}}
@@ -1089,6 +1310,6 @@ public final class NearDrop {
         final LaunchInbox launch;
         try { launch=LaunchInbox.start(args); } catch(IOException e){ JOptionPane.showMessageDialog(null,e.getMessage(),"NearDrop",JOptionPane.ERROR_MESSAGE);return;}
         if(!launch.isPrimary())return;
-        SwingUtilities.invokeLater(()-> { LocalState state=loadState(false);setupTheme(state.dark);NearDrop ui=new NearDrop(false,state); launch.attach(ui.frame, files->{ui.go("send");ui.addFiles(files);}, ()->ui.sending==null&&!ui.receiveActive&&!ui.busyReceiver); });
+        SwingUtilities.invokeLater(()-> { LocalState state=loadState(false);if(state.follow)state.dark=systemDark();setupTheme(state.dark);NearDrop ui=new NearDrop(false,state); launch.attach(ui.frame, files->{ui.go("send");ui.addFiles(files);}, ()->ui.sending==null&&!ui.receiveActive&&!ui.busyReceiver); });
     }
 }

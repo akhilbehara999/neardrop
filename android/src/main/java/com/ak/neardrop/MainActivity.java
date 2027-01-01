@@ -23,6 +23,8 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import com.ak.neardrop.core.Pairing;
+import com.ak.neardrop.core.ClipLink;
+import com.ak.neardrop.core.Previews;
 import com.ak.neardrop.core.ChunkPlan;
 import com.ak.neardrop.core.TransferEngine;
 import com.ak.neardrop.core.Discovery;
@@ -35,6 +37,192 @@ import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeWriter;
 
 public class MainActivity extends Activity {
+    static volatile long tileTime;
+    private volatile ClipLink link;
+    private volatile boolean foreground;
+    private Button liveButton;
+    private boolean previews(){return prefs().getBoolean("previews",false);}
+    private void tileLaunch(){
+        if(tileTime==0||SystemClock.elapsedRealtime()-tileTime>5000)return;
+        tileTime=0;
+        if(!receivingWanted&&!activeSend)chooseNetwork();
+    }
+    @Override protected void onPause(){foreground=false;stopLink();super.onPause();}
+    private void stopLink(){
+        ClipLink old=link;
+        if(old!=null)old.stop();
+        link=null;updateLink();
+    }
+    private void updateLink(){
+        if(liveButton!=null){
+            liveButton.setText("Stop clipboard sync");
+            liveButton.setVisibility(link==null?View.GONE:View.VISIBLE);
+        }
+    }
+    private void showLinkControl(){
+        liveButton=button("Stop clipboard sync",false,this::stopLink);
+        add(body,liveButton,8);updateLink();
+    }
+    private void confirmLink(String host,java.util.function.Consumer<ClipLink> callback){
+        if(link!=null||!foreground){callback.accept(null);return;}
+        new AlertDialog.Builder(this).setTitle("Sync with "+host+"?")
+            .setMessage("New text, links, formatting and images replace the other clipboard. Keep NearDrop open. Sync stops after 5 idle minutes. Avoid copying secrets while linked.")
+            .setPositiveButton("Enable sync",(d,w)->{
+                if(!foreground||link!=null){callback.accept(null);return;}
+                final ClipLink[] owner=new ClipLink[1];
+                owner[0]=new ClipLink(new PhoneClipboard(this,()->{if(link==owner[0])stopLink();}));
+                link=owner[0];updateLink();callback.accept(link);
+            }).setOnCancelListener(d->callback.accept(null))
+            .setNegativeButton("Cancel",(d,w)->callback.accept(null)).show();
+    }
+    private ClipLink acceptLink(String host){
+        CompletableFuture<ClipLink> response=new CompletableFuture<>();
+        ui(()->{
+            if(!receivingWanted||!hasWindowFocus()||link!=null){response.complete(null);return;}
+            confirmLink(host,l->{if((!receivingWanted||!response.complete(l))&&l!=null)stopLink();});
+        });
+        try{return response.get(55,TimeUnit.SECONDS);}
+        catch(Exception e){response.complete(null);return null;}
+    }
+    private void startLink(Pairing target){
+        confirmLink(target.host,l->{
+            if(l==null)return;
+            new Thread(()->{
+                try{TransferEngine.sync(target,l);}
+                catch(Exception e){ui(()->{if(foreground)Toast.makeText(this,"Clipboard sync ended",Toast.LENGTH_SHORT).show();});}
+                finally{ui(()->{if(link==l)stopLink();});}
+            },"Clipboard link").start();
+        });
+    }
+    private Switch preference(String key,String label,boolean initial){
+        Switch option=new Switch(this);option.setText(label);option.setTextColor(TEXT);option.setTextSize(16);
+        option.setMinimumHeight(dp(50));option.setChecked(prefs().getBoolean(key,initial));
+        option.setOnCheckedChangeListener((v,on)->prefs().edit().putBoolean(key,on).apply());
+        return option;
+    }
+    private void emptyRadar(LinearLayout list){
+        LinearLayout placeholder=card();placeholder.setGravity(Gravity.CENTER);
+        icon("wifi",accentText(),30,placeholder);
+        add(placeholder,centered("Open Receive on another device. It will appear here automatically.",14,MUTED,false),8);
+        add(list,placeholder,0);
+    }
+    private boolean dropReady;
+    private void nearbyPanel(){
+        dropReady=false;
+        LinearLayout list=new LinearLayout(this);list.setOrientation(1);
+        add(body,list,8);
+        if(screen.equals("home"))emptyRadar(list);
+        list.post(new Runnable(){
+            String previous="";
+            public void run(){
+                if(!list.isAttachedToWindow()||destroyed)return;
+                if(!foreground||activeSend||receivingWanted||localAddresses().isEmpty()){list.postDelayed(this,3000);return;}
+                discoveryWork.submit(()->{
+                    WifiManager.MulticastLock lock=multicastLock("NearDrop:Auto");
+                    try{
+                        List<Discovery.Nearby> found=Discovery.scan(1100);
+                        StringBuilder key=new StringBuilder();
+                        for(Discovery.Nearby d:found)key.append(d.host).append(d.fingerprint).append(d.name);
+                        ui(()->{
+                            if(!list.isAttachedToWindow()||previous.equals(key.toString()))return;
+                            previous=key.toString();list.removeAllViews();dropReady=!found.isEmpty();
+                            if(found.isEmpty()&&screen.equals("home"))emptyRadar(list);
+                            if(!found.isEmpty()){
+                                if(!screen.equals("home"))add(list,heading("Ready to receive",18),4);
+                                LinearLayout ring=new LinearLayout(MainActivity.this);ring.setOrientation(1);
+                                add(list,ring,4);rings(ring,found,MainActivity.this::enterVerification);
+                            }
+                        });
+                    }catch(Exception ignored){}finally{if(lock!=null&&lock.isHeld())lock.release();}
+                    list.postDelayed(this,4800);
+                });
+            }
+        });
+    }
+    private static byte[] sample(File f,String name){
+        if(!Previews.category(name).equals("Photos"))return Previews.text(f,name);
+        try{
+            BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
+            BitmapFactory.decodeFile(f.getPath(),o);
+            int side=Math.max(o.outWidth,o.outHeight);
+            if(side<1||side>32768)return null;
+            o.inJustDecodeBounds=false;o.inSampleSize=1;
+            while(side/o.inSampleSize>256)o.inSampleSize*=2;
+            Bitmap b=BitmapFactory.decodeFile(f.getPath(),o);
+            if(b==null)return null;
+            int[] pixels=new int[4096];
+            Bitmap small=Bitmap.createScaledBitmap(b,64,64,true);
+            small.getPixels(pixels,0,64,0,0,64,64);small.recycle();if(small!=b)b.recycle();
+            return Previews.encode(pixels);
+        }catch(Exception ignored){return null;}
+    }
+    private ImageView thumb(byte[] rgb){
+        ImageView v=new ImageView(this);
+        v.setImageBitmap(Bitmap.createBitmap(Previews.decode(rgb),64,64,Bitmap.Config.ARGB_8888));
+        return v;
+    }
+    private void localThumbnail(LinearLayout row,File file,String name,View fallback){
+        if(!Previews.category(name).equals("Photos"))return;
+        saving.submit(()->{
+            byte[] rgb=sample(file,name);
+            if(rgb!=null)ui(()->{
+                if(!row.isAttachedToWindow())return;
+                int index=row.indexOfChild(fallback);
+                if(index<0)return;
+                row.removeView(fallback);row.addView(thumb(rgb),index,new LinearLayout.LayoutParams(dp(42),dp(42)));
+            });
+        });
+    }
+    private void browseFiles(){
+        String[] kinds={"All files","Photos","Videos","Documents","Apps"};
+        String[] types={"*/*","image/*","video/*","*/*","application/vnd.android.package-archive"};
+        LinearLayout content=card(),files=new LinearLayout(this);files.setOrientation(1);
+        add(content,heading("Choose files",21),0);
+        ScrollView scroll=new ScrollView(this);scroll.addView(files);
+        Set<Uri> selected=new LinkedHashSet<>();
+        Map<Uri,Long> sizes=new HashMap<>();
+        Button pick=button("Browse device",true,()->{});
+        Button send=button("Select files",false,()->{});send.setEnabled(false);
+        Spinner filter=new Spinner(this);filter.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,kinds));
+        add(content,filter,0);add(content,pick,8);
+        add(content,text("Received on this phone",15,MUTED,true),14);
+        content.addView(scroll,new LinearLayout.LayoutParams(-1,dp(240)));add(content,send,8);
+        Dialog dialog=new Dialog(this);
+        ScrollView whole=new ScrollView(this);whole.addView(content);dialog.setContentView(whole);dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        filter.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onNothingSelected(AdapterView<?> p){}
+            public void onItemSelected(AdapterView<?> p,View v,int pos,long id){
+                files.removeAllViews();
+                for(File file:receivedFiles()){
+                    if(pos!=0&&!Previews.category(file.getName()).equals(kinds[pos]))continue;
+                    Uri uri=ReceivedProvider.uri(MainActivity.this,relativeReceived(file));sizes.put(uri,file.length());
+                    LinearLayout row=horizontal();CheckBox box=new CheckBox(MainActivity.this);
+                    box.setChecked(selected.contains(uri));row.addView(box);
+                    NearGraphic glyph=icon("file",accentText(),32,row);localThumbnail(row,file,file.getName(),glyph);
+                    row.addView(text(file.getName()+"  ·  "+bytes(file.length()),14,TEXT,false),new LinearLayout.LayoutParams(0,-2,1));
+                    row.setMinimumHeight(dp(55));row.setOnClickListener(view->box.toggle());
+                    box.setOnCheckedChangeListener((view,on)->{
+                        if(on)selected.add(uri);else selected.remove(uri);
+                        long total=0;for(Uri item:selected)total+=sizes.get(item);
+                        send.setEnabled(!selected.isEmpty()&&selected.size()<=100);send.setText(selected.size()+" selected  •  "+bytes(total));
+                        pick.setEnabled(selected.isEmpty());
+                    });add(files,row,4);
+                }
+                if(files.getChildCount()==0)add(files,centered("No matching files here. Browse your device above.",15,MUTED,false),26);
+            }
+        });
+        send.setOnClickListener(v->{dialog.dismiss();stageAndSend(new ArrayList<>(selected),false);});
+        pick.setOnClickListener(v->{
+            int pos=Math.max(0,filter.getSelectedItemPosition());dialog.dismiss();
+            Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(types[pos]).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
+            if(pos==3)intent.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"text/*","application/pdf","application/msword","application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+            startActivityForResult(intent,PICK);
+        });
+        dialog.show();dialog.getWindow().setLayout(Math.min(dp(480),getResources().getDisplayMetrics().widthPixels-dp(22)),-2);
+        Motion.enter(content);
+    }
+
     private int BG=0xfff4f6fa, PANEL=0xffffffff, STROKE=0xffdce1ea, MINT=0xffc73d12, TEXT=0xff192131, MUTED=0xff586477, RED=0xffa72d35, TINT=0xffffe8dc, GREEN=0xff366b49;
     private static final int PICK=21,SAVE=22,CAMERA_PERMISSION=23,NOTIFICATION_PERMISSION=24,FOLDER_PICK=25,PREFERRED_FOLDER=26,VERIFY_APK=27,MAX_BATCH=100;
     private static final long MAX_FILE=1L<<40;
@@ -65,9 +253,6 @@ public class MainActivity extends Activity {
     private volatile long speed;
     private TextView activeHeadline,activePercent,activeRate;
     private NearGraphic activeTrack;
-    private List<Discovery.Nearby> homeNearby=Collections.emptyList();
-    private long nearbyFoundAt;
-    private boolean homeScanned;
     private TextView totalLabel,timeLabel,secureLabel;
     private LinearLayout fileRows;
     private final Map<Staged,TextView> rowMeta=new IdentityHashMap<>();
@@ -84,7 +269,7 @@ public class MainActivity extends Activity {
     private UpdateManager.Release updateRelease;
     private File privateIdentityDir(){return new File(getFilesDir(),"network-identity");}
     private File trustedStoreDir(){return new File(getFilesDir(),"trusted-devices");}
-    private void clearRecipients(){peer=null;extraPeers.clear();satisfiedPeers.clear();addingPeer=false;}
+    private void clearRecipients(){stopLink();peer=null;extraPeers.clear();satisfiedPeers.clear();addingPeer=false;}
     private File export;
     private String screen="home";
     private volatile long started;
@@ -94,7 +279,10 @@ public class MainActivity extends Activity {
     private static class Staged { final File file; final String name; final long length; volatile long done; volatile boolean completed; Staged(File f,String n){file=f;name=n;length=f.length();} }
 
     @Override public void onCreate(Bundle state){
-        dark=prefs().getBoolean("dark",false);experimental=prefs().getBoolean("parallel",false);
+        dark=prefs().getBoolean("dark",(getResources().getConfiguration().uiMode&48)==32);
+        experimental=prefs().getBoolean("parallel",true);
+        File[] cached=getCacheDir().listFiles();
+        if(cached!=null)for(File file:cached)if(file.getName().startsWith("clip-")&&file.lastModified()<System.currentTimeMillis()-3600000)file.delete();
         if(dark){setTheme(getResources().getIdentifier("AppDark","style",getPackageName()));BG=0xff12151b;PANEL=0xff1e222b;STROKE=0xff393f4b;MINT=0xffff9876;TEXT=0xfff4f6fa;MUTED=0xffb3bdcc;RED=0xffffa2a2;TINT=0xff492e27;GREEN=0xff8bc9a0;}
         super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         if(Build.VERSION.SDK_INT>=29)getWindow().setNavigationBarContrastEnforced(false);
@@ -111,7 +299,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs(){return getSharedPreferences("neardrop",MODE_PRIVATE);}
     private void beginSession(String detail){try{TransferService.begin(this,detail);if(Build.VERSION.SDK_INT>=33&&!prefs().getBoolean("notificationPrompted",false)&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED){prefs().edit().putBoolean("notificationPrompted",true).apply();requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},NOTIFICATION_PERMISSION);}}catch(Exception e){status("Background transfer service unavailable; keep NearDrop open.");}}
     private void stopServiceIfIdle(){if(!activeSend&&!receivingWanted)TransferService.finish(this);}
-    @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);handleShare(i);if(!Intent.ACTION_SEND.equals(i.getAction())&&!Intent.ACTION_SEND_MULTIPLE.equals(i.getAction())){if(activeSend)showActive();else if(receivingWanted&&receiver!=null)showReceive(receiver.pairing());}}
+    @Override protected void onNewIntent(Intent i){super.onNewIntent(i);tileLaunch();setIntent(i);handleShare(i);if(!Intent.ACTION_SEND.equals(i.getAction())&&!Intent.ACTION_SEND_MULTIPLE.equals(i.getAction())){if(activeSend)showActive();else if(receivingWanted&&receiver!=null)showReceive(receiver.pairing());}}
     private void handleShare(Intent i){
         if(i==null||(!Intent.ACTION_SEND.equals(i.getAction())&&!Intent.ACTION_SEND_MULTIPLE.equals(i.getAction())))return;
         LinkedHashSet<Uri> uris=new LinkedHashSet<>();
@@ -162,7 +350,7 @@ public class MainActivity extends Activity {
     }
     private TextView centered(String value,int size,int color,boolean bold){TextView t=text(value,size,color,bold);t.setGravity(Gravity.CENTER);return t;}
     private void layout(String page,String heading,String tagline){
-        endInvite();
+        dropReady=false;endInvite();if(link!=null)stopLink();
         String previous=screen;screen=page;progressLabel=null;progressBar=null;statusText=null;cancelButton=null;retryButton=null;
         activeHeadline=null;activePercent=null;activeRate=null;activeTrack=null;totalLabel=null;timeLabel=null;secureLabel=null;fileRows=null;rowMeta.clear();rowIndicators.clear();
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(BG);
@@ -279,9 +467,7 @@ public class MainActivity extends Activity {
         });
         header.addView(find,new LinearLayout.LayoutParams(-2,-2));
         add(body,header,20);
-        boolean fresh=homeScanned&&SystemClock.elapsedRealtime()-nearbyFoundAt<60000&&!localAddresses().isEmpty();
-        if(!fresh||homeNearby.isEmpty()){LinearLayout placeholder=card(); placeholder.setGravity(Gravity.CENTER);icon("wifi",accentText(),30,placeholder);TextView empty=centered(fresh?"No receivers found. Ask the other device to open Receive, then try again.":"Open Receive on another device, then tap Find devices.",14,MUTED,false);add(placeholder,empty,6);add(body,placeholder,4);}
-        else for(Discovery.Nearby device:homeNearby){LinearLayout row=horizontal();row.setPadding(dp(4),dp(11),dp(4),dp(11));icon("device",TEXT,31,row);LinearLayout info=new LinearLayout(this);info.setOrientation(1);LinearLayout.LayoutParams inf=new LinearLayout.LayoutParams(0,-2,1);inf.leftMargin=dp(14);row.addView(info,inf);TextView n=text(device.name,16,TEXT,true);n.setMaxLines(2);add(info,n,0);add(info,text(device.host+(isTrusted(device)?" • Saved identity":" • Verify to pair"),13,MUTED,false),2);TextView pair=text("Pair",15,accentText(),true);pair.setPadding(dp(10),0,dp(4),0);pair.setGravity(Gravity.CENTER);pair.setMinHeight(dp(48));pair.setOnClickListener(v->{if(activeSend||receivingWanted){error("Finish the active session first.");return;}enterVerification(device);});row.addView(pair,new LinearLayout.LayoutParams(-2,-2));add(body,row,0);divider(body);}
+        nearbyPanel();
     }
     private void showSettings(){
         layout("settings","Settings","");
@@ -311,6 +497,11 @@ public class MainActivity extends Activity {
         fast.setOnCheckedChangeListener((v,on)->{experimental=on;prefs().edit().putBoolean("parallel",on).apply();});
         add(preferences,fast,2);
         add(preferences,text("Send up to three large files at once when supported.",14,MUTED,false),0);
+        add(preferences,preference("visible","Visible to nearby devices",true),10);
+        add(preferences,text("Off keeps sender QR pairing available. Nearby lists and code lookup require visibility.",13,MUTED,false),0);
+        add(preferences,preference("previews","Send file previews",false),8);
+        add(preferences,text("Includes thumbnails and text excerpts before acceptance.",13,MUTED,false),0);
+        add(preferences,button("Match system theme",false,()->{if(!activeSend&&!receivingWanted){prefs().edit().remove("dark").apply();recreate();}}),8);
         add(body,preferences,16);
 
         add(body,text("Files and devices",18,TEXT,true),24);
@@ -329,7 +520,7 @@ public class MainActivity extends Activity {
         divider(tools);
         add(tools,option("Check for updates","transfers",this::checkUpdates),0);
         add(body,tools,10);
-        add(body,centered("NearDrop 0.4.4  •  Update checks use GitHub",13,MUTED,false),18);
+        add(body,centered("NearDrop 0.5.0  •  Update checks use GitHub",13,MUTED,false),18);
     }
     private void networkHelp(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text("No router? Set up a phone hotspot",18,TEXT,true),0);
@@ -345,6 +536,7 @@ public class MainActivity extends Activity {
             add(body,panel,0);
             startInvite(panel);
             if(!addingPeer&&pending.isEmpty()&&draftText==null)add(body,button("Select files",true,this::openPicker),12);
+            nearbyPanel();
             add(body,option("Find nearby receivers","wifi",this::findNearby),12);
             if(addingPeer)add(body,button("Cancel",false,()->{addingPeer=false;showSend();}),12);
             else add(body,centered("Use the same Wi-Fi or hotspot on both devices.",14,MUTED,false),20);
@@ -357,7 +549,7 @@ public class MainActivity extends Activity {
             for(Pairing p:extraPeers){LinearLayout row=horizontal();row.addView(text(p.host+" • "+p.fingerprint.substring(0,8).toUpperCase(Locale.ROOT),13,TEXT,false),new LinearLayout.LayoutParams(0,-2,1));Button remove=button("Remove",false,()->{extraPeers.remove(p);satisfiedPeers.remove(p.fingerprint);showSend();});row.addView(remove);add(c,row,5);}
         if(extraPeers.size()<7)add(c,option("Add another receiver","device",()->{addingPeer=true;showSend();}),0);
         add(body,c,0);
-        add(body,option("Linked clipboard","copy",this::clipboardMenu),10);
+        add(body,option("Linked clipboard","copy",this::clipboardMenu),10);showLinkControl();
         if(!pending.isEmpty()){
             add(body,button("Review pending transfer",true,this::showActive),14);
             return;
@@ -386,6 +578,8 @@ public class MainActivity extends Activity {
     private void showActive(){
         layout("active","Transfer","");
         if(!activeSend&&!pending.isEmpty()&&transferStatus.equals("Ready to send")){
+            long queuedBytes=0;for(Staged item:pending)queuedBytes+=item.length;
+            add(body,centered(bytes(queuedBytes)+" total",15,MUTED,true),2);
             add(body,heading(pending.size()==1?"1 file selected":pending.size()+" files selected",24),4);
             add(body,text("Hold any file to choose a receiver for the whole selection.",15,MUTED,false),8);
             fileRows=new LinearLayout(this);fileRows.setOrientation(1);add(body,fileRows,14);buildRows();
@@ -393,9 +587,17 @@ public class MainActivity extends Activity {
                 LinearLayout invitationPanel=card();add(body,invitationPanel,14);
                 startInvite(invitationPanel);
             }else{
-                add(body,text("Send to "+peer.host+(extraPeers.isEmpty()?"":" and "+extraPeers.size()+" more"),16,TEXT,true),14);
-                add(body,button("Send now",true,this::retry),10);
+                TextView destination=text("Send to "+peer.host+(extraPeers.isEmpty()?"":" and "+extraPeers.size()+" more"),16,TEXT,true);
+                add(body,destination,14);
+                add(body,button("Send now",true,()->{
+                    if(fileRows.getChildCount()>1){
+                        View first=fileRows.getChildAt(1);
+                        if(first instanceof LinearLayout)Motion.fly(((LinearLayout)first).getChildAt(0),destination);
+                    }
+                    retry();
+                }),10);
             }
+            nearbyPanel();
             add(body,option("Choose nearby receiver","device",this::findNearby),12);
             add(body,button("Discard selection",false,this::cancelActive),10);
             return;
@@ -419,6 +621,9 @@ public class MainActivity extends Activity {
         if(!activeSend&&!pending.isEmpty())add(body,option("Hold a file to choose a device","device",this::findNearby),10);
         if(!activeSend&&!pending.isEmpty()&&peer!=null)add(body,button("Pair with receiver again",false,()->{clearRecipients();showSend();}),9);
         refreshActive();
+        if(!activeSend&&pending.isEmpty()&&!batch.isEmpty()&&batch.stream().allMatch(x->x.completed)){
+            activeHeadline.setText("✓  Transfer complete");Motion.success(activeHeadline);
+        }
     }
     private void buildRows(){
         if(fileRows==null)return;fileRows.removeAllViews();rowMeta.clear();rowIndicators.clear();
@@ -426,9 +631,13 @@ public class MainActivity extends Activity {
         divider(fileRows);
         for(Staged entry:snapshot){
             LinearLayout row=horizontal();row.setPadding(dp(3),dp(13),dp(3),dp(13));
-            if(!activeSend&&!pending.isEmpty())row.setOnLongClickListener(v->{findNearby();return true;});
+            if(!activeSend&&!pending.isEmpty())row.setOnLongClickListener(v->{
+                if(!dropReady){findNearby();return true;}
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                return v.startDragAndDrop(ClipData.newPlainText("NearDrop","Selected files"),new View.DragShadowBuilder(v),pending,0);
+            });
             String ext=entry.name.toLowerCase(Locale.ROOT);String glyph=ext.matches(".*\\.(png|jpg|jpeg|webp|gif)$")?"image":ext.matches(".*\\.(mp4|mov|avi|mkv)$")?"video":"file";
-            icon(glyph,TEXT,34,row);
+            localThumbnail(row,entry.file,entry.name,icon(glyph,TEXT,34,row));
             LinearLayout middle=new LinearLayout(this);middle.setOrientation(1);LinearLayout.LayoutParams ml=new LinearLayout.LayoutParams(0,-2,1);ml.leftMargin=dp(15);row.addView(middle,ml);TextView filename=text(entry.name,15,TEXT,true);filename.setMaxLines(2);middle.addView(filename);
             TextView meta=text(bytes(entry.length),13,MUTED,false);middle.addView(meta);rowMeta.put(entry,meta);
             NearGraphic indicator=icon("indicator",MINT,28,row);rowIndicators.put(entry,indicator);add(fileRows,row,0);divider(fileRows);
@@ -450,7 +659,7 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("Cancel sending?").setMessage("This discards unsent local staging files. Completed transfers are kept.").setPositiveButton("Cancel transfer",(d,w)->{paused=false;discardAfterCancel=true;cancel.set(true);if(!activeSend){discardPending();discardAfterCancel=false;transferStatus="Transfer cancelled";showActive();}else{transferStatus="Cancelling…";refreshActive();}}).setNegativeButton("Keep transfer",null).show();
     }
     private void applyPair(String code){
-        if(activeSend){error("Cancel the current transfer first.");return;}
+        if(activeSend||receivingWanted){error("Finish the current session first.");return;}
         try{
             Pairing p=Pairing.parse(code.trim());
             if(addingPeer&&peer!=null){if(extraPeers.size()>=7)throw new IllegalArgumentException("Too many receivers");
@@ -464,17 +673,18 @@ public class MainActivity extends Activity {
     }
     private List<Pairing> allPeers(){ArrayList<Pairing> list=new ArrayList<>();if(peer!=null)list.add(peer);list.addAll(extraPeers);return list;}
     private boolean isTrusted(Discovery.Nearby device){try{return trustedStore!=null&&trustedStore.matches(device);}catch(Exception e){return false;}}
-    private String deviceName(){String n=android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL;return n.length()>60?n.substring(0,60):n;}
+    private String deviceName(){String n=android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL;int capacity=getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        return n.substring(0,Math.min(25,n.length()))+(capacity>=0&&capacity<=100?" "+capacity+"%":"");}
     private synchronized void closeAdvertiser(){Discovery.Advertiser a=advertiser;advertiser=null;if(a!=null)try{a.close();}catch(Exception ignored){}WifiManager.MulticastLock l=receiverDiscoveryLock;receiverDiscoveryLock=null;if(l!=null&&l.isHeld())try{l.release();}catch(Exception ignored){}}
     private WifiManager.MulticastLock multicastLock(String label){try{WifiManager wifi=(WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);if(wifi!=null){WifiManager.MulticastLock l=wifi.createMulticastLock(label);l.setReferenceCounted(false);l.acquire();return l;}}catch(Exception ignored){}return null;}
     private void releaseDiscoveryLock(){WifiManager.MulticastLock l=discoveryLock;discoveryLock=null;if(l!=null&&l.isHeld())try{l.release();}catch(Exception ignored){}}
     private void findNearby(){
-        final boolean inline=screen.equals("home");
+
         if(localAddresses().isEmpty()){networkHelp();return;}
         final AlertDialog looking=new AlertDialog.Builder(this).setTitle("Finding local devices…").setMessage("Searching the current Wi-Fi or hotspot. They can also scan your sender QR.").setNegativeButton("Cancel",null).show();
         final AtomicBoolean dismissed=new AtomicBoolean(false);looking.setOnCancelListener(d->dismissed.set(true));looking.setOnDismissListener(d->dismissed.set(true));
         discoveryWork.submit(()->{List<Discovery.Nearby> found;try{discoveryLock=multicastLock("NearDrop:Discovery");found=Discovery.scan(2000,dismissed);}catch(Exception e){found=Collections.emptyList();}finally{releaseDiscoveryLock();}
-            final List<Discovery.Nearby> devices=found;ui(()->{if(dismissed.get())return;looking.dismiss();if(inline&&screen.equals("home")){homeNearby=new ArrayList<>(devices);homeScanned=true;nearbyFoundAt=SystemClock.elapsedRealtime();showHome();return;}if(devices.isEmpty()){new AlertDialog.Builder(this).setTitle("No nearby devices found").setMessage("Make sure both devices use the same local network and NearDrop Receive is active. Some hotspots isolate devices. They can also scan your sender QR.").setNegativeButton("Close",null).show();return;}
+            final List<Discovery.Nearby> devices=found;ui(()->{if(dismissed.get())return;looking.dismiss();if(devices.isEmpty()){new AlertDialog.Builder(this).setTitle("No nearby devices found").setMessage("Make sure both devices use the same local network and NearDrop Receive is active. Some hotspots isolate devices. They can also scan your sender QR.").setNegativeButton("Close",null).show();return;}
                 chooseReceiver(devices);});
         });
     }
@@ -504,7 +714,7 @@ public class MainActivity extends Activity {
         Runnable choose=()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),FOLDER_PICK);
         if(!pending.isEmpty())new AlertDialog.Builder(this).setTitle("Files already waiting").setMessage("Discard the pending transfer before choosing a folder?").setPositiveButton("Discard and choose",(d,w)->{discardPending();if(pending.isEmpty())choose.run();}).setNegativeButton("Keep",null).show();else choose.run();
     }
-    private void openPicker(){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,PICK);}
+    private void openPicker(){browseFiles();}
     @Override protected void onActivityResult(int r,int result,Intent data){
         super.onActivityResult(r,result,data);if(result!=RESULT_OK||data==null)return;
         if(r==PICK){
@@ -582,7 +792,7 @@ public class MainActivity extends Activity {
             if(source.isEmpty())throw new IOException("Folder contains no regular files. Empty directories are not transferred.");
             long known=0;for(SourceItem x:source)if(x.size>0){if(x.size>MAX_FILE)throw new IOException("File too large");known=Math.addExact(known,x.size);}
             if(known>staging().getUsableSpace())throw new IOException("Not enough local storage to stage this folder.");
-            stageItems(source,true);
+            stageItems(source,false);
         }catch(Exception e){status("Folder not sent: "+safe(e)+(pending.isEmpty()?"":" • partial files saved for review"));}finally{sendEnded();}});
     }
     private String documentName(Uri doc)throws IOException{
@@ -622,6 +832,17 @@ public class MainActivity extends Activity {
     private void stageItems(List<SourceItem> source,boolean autoSend)throws Exception{
         for(SourceItem item:source){
             if(cancel.get())throw new InterruptedIOException("Cancelled");String name=item.name;
+            // An app-owned, immutable received file can share storage with the durable queue.
+            if((getPackageName()+".received").equals(item.uri.getAuthority())){
+                File owned=new File(receiveDir(),String.join("/",item.uri.getPathSegments()));
+                if(item.uri.getPathSegments().stream().noneMatch(x->x.startsWith(".")||x.contains("/"))&&owned.isFile()&&owned.getCanonicalFile().toPath().startsWith(receiveDir().getCanonicalFile().toPath())
+                        &&owned.getAbsoluteFile().equals(owned.getCanonicalFile())&&!owned.getName().startsWith(".")){
+                    File alias=new File(staging(),"payload-"+UUID.randomUUID()+".bin");
+                    try{java.nio.file.Files.createLink(alias.toPath(),owned.toPath());}
+                    catch(IOException|UnsupportedOperationException ignored){}
+                    if(alias.isFile()){addStaged(alias,name);continue;}
+                }
+            }
             File f=File.createTempFile("payload-",".bin",staging());long total=item.size,done=0,last=0;boolean ok=false;
             try(InputStream in=getContentResolver().openInputStream(item.uri);FileOutputStream out=new FileOutputStream(f)){
                 if(in==null)throw new IOException("File unavailable");if(total>MAX_FILE||total>staging().getUsableSpace())throw new IOException("File too large or not enough local storage");
@@ -649,6 +870,7 @@ public class MainActivity extends Activity {
             for(Staged x:snapshot)x.done=0;
             started=SystemClock.elapsedRealtime();speed=0;securePeer=false;speedName="";
             TransferEngine.Listener outgoing=new TransferEngine.Listener(){
+                public byte[] preview(File source,String name){return previews()?sample(source,name):null;}
                 public boolean accept(String n,long b){return false;}
                 public void progress(String n,long done,long total){Staged e=byName.get(n);if(e!=null){e.done=done;updateProgress(n,done,total);}}
                 public void completed(String n,File file){ack.add(n);Staged e=byName.get(n);if(e!=null)e.done=e.length;ui(()->refreshActive());}
@@ -669,11 +891,13 @@ public class MainActivity extends Activity {
     private void status(String s){transferStatus=s;ui(()->{if(statusText!=null)statusText.setText(s);refreshActive();});}
     private synchronized void updateProgress(String name,long done,long total){
         long now=SystemClock.elapsedRealtime();
-        if(activeSend&&!stagingNow){long aggregate=0;for(Staged x:batch)aggregate+=Math.max(0,Math.min(x.length,x.done));if(!"batch".equals(speedName)||aggregate<speedPrevious){speedName="batch";speedBase=aggregate;speedStart=now;lastUpdate=0;}speedPrevious=aggregate;if(now-lastUpdate<120&&done!=total)return;lastUpdate=now;speed=(long)((aggregate-speedBase)*1000d/Math.max(1,now-speedStart));ui(()->refreshActive());return;}
+        if(activeSend&&!stagingNow){long aggregate=0;for(Staged x:batch)aggregate+=Math.max(0,Math.min(x.length,x.done));if(!"batch".equals(speedName)||aggregate<speedPrevious){speedName="batch";speedBase=aggregate;speedStart=now;lastUpdate=0;}speedPrevious=aggregate;if(now-lastUpdate<120&&done!=total)return;lastUpdate=now;speed=(long)((aggregate-speedBase)*1000d/Math.max(1,now-speedStart));
+            long expected=0;for(Staged x:batch)expected+=x.length;
+            TransferService.progress(this,aggregate,expected,speed);ui(()->refreshActive());return;}
         if(receivingWanted&&receiveTotals.containsKey(name)){receiveDone.put(name,done);done=0;total=0;for(long n:receiveDone.values())done+=n;for(long n:receiveTotals.values())total+=n;name="Incoming batch";}
         if(!name.equals(speedName)||done<speedPrevious||started>speedStart){speedName=name;speedBase=done;speedStart=now;lastUpdate=0;}
         speedPrevious=done;if(now-lastUpdate<120&&done!=total)return;lastUpdate=now;
-        long rate=(long)((done-speedBase)*1000d/Math.max(1,now-speedStart));speed=rate;
+        long rate=(long)((done-speedBase)*1000d/Math.max(1,now-speedStart));speed=rate;TransferService.progress(this,done,total,rate);
         final String uiName=name;final long uiDone=done,uiTotal=total;ui(()->{if(screen.equals("active")){refreshActive();return;}if(statusText==null||progressBar==null)return;statusText.setText(uiName);progressBar.setIndeterminate(uiTotal<0);if(uiTotal>0)progressBar.setProgress((int)Math.min(1000,1000d*uiDone/uiTotal),uiDone<uiTotal && uiDone>0);else if(uiTotal==0)progressBar.setProgress(1000);progressLabel.setText(bytes(uiDone)+(uiTotal>=0?" / "+bytes(uiTotal):"")+"   •   "+bytes(rate)+"/s");
         });
     }
@@ -700,6 +924,7 @@ public class MainActivity extends Activity {
         receiverWork.submit(()->{
             try{
                 TransferEngine.Receiver r=TransferEngine.listen(ip,receiveDir(),new TransferEngine.Listener(){
+                    public ClipLink link(String host){return acceptLink(host);}
                     public String clipboard(String host,String offer){return receiveClip(host,offer);}
                     public boolean accept(String n,long b){return askConsent(n,b);}
                     public boolean acceptBatch(List<TransferEngine.Offer> offers){return askBatchConsent(offers);}
@@ -709,7 +934,7 @@ public class MainActivity extends Activity {
                     public void status(String m){MainActivity.this.status(m);if(m.startsWith("Pairing expired"))ui(()->{stopReceive();error("Pairing expired. Start Receive again.");});}
                 });
                 if(!receivingWanted||destroyed){r.close();return;}receiver=r;
-                try{receiverDiscoveryLock=multicastLock("NearDrop:ReceiveDiscovery");advertiser=Discovery.advertise(r.pairing(),deviceName(),(n,h,c)->askPairConsent(n,h,c),privateIdentityDir());}catch(Exception ignored){closeAdvertiser();}
+                try{receiverDiscoveryLock=multicastLock("NearDrop:ReceiveDiscovery");advertiser=Discovery.advertise(r.pairing(),deviceName(),(n,h,c)->askPairConsent(n,h,c),privateIdentityDir());advertiser.visible(prefs().getBoolean("visible",true));}catch(Exception ignored){closeAdvertiser();}
                 if(!receivingWanted||destroyed){closeAdvertiser();r.close();return;}
                 ui(()->{if(receivingWanted)showReceive(r.pairing());});
             }catch(Exception e){receivingWanted=false;ui(()->{stopServiceIfIdle();status("Could not start receiver");error(safe(e));});}
@@ -743,6 +968,7 @@ public class MainActivity extends Activity {
                         if(epoch==inviteEpoch&&("send".equals(screen)||"active".equals(screen)))applyPair(p.encode());
                     }));
                 if(epoch!=inviteEpoch){a.close();return;}
+                a.visible(prefs().getBoolean("visible",true));
                 String payload=a.invitation();
                 Bitmap bitmap=null;
                 try{
@@ -764,7 +990,7 @@ public class MainActivity extends Activity {
                         lp.gravity=Gravity.CENTER;lp.topMargin=dp(12);panel.addView(qr,lp);
                     }
                     TextView code=centered(a.pin(),30,TEXT,true);code.setLetterSpacing(.15f);
-                    code.setOnClickListener(v->copyPair(a.pin()));add(panel,code,10);
+                    code.setOnClickListener(v->copyPair(a.pin()));if(prefs().getBoolean("visible",true))add(panel,code,10);
                     Motion.enter(panel);
                 });
             }catch(Exception e){ui(()->caption.setText("Couldn’t create a code. Check Wi-Fi or find a receiver below."));}
@@ -792,9 +1018,16 @@ public class MainActivity extends Activity {
                 Discovery.Nearby device=devices.get(i);
                 LinearLayout tile=card();tile.setPadding(dp(4),dp(6),dp(4),dp(6));tile.setGravity(Gravity.CENTER);
                 icon("device",accentText(),28,tile);
-                TextView name=centered(device.name,13,TEXT,true);name.setMaxLines(2);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                TextView name=centered(device.name+(isTrusted(device)?" ✓":""),13,TEXT,true);name.setMaxLines(2);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 add(tile,name,3);tile.setContentDescription(device.name+" "+device.host);
                 tile.setFocusable(true);tile.setOnClickListener(v->select.accept(device));Motion.press(tile);
+                tile.setOnDragListener((view,event)->{
+                    if(event.getLocalState()!=pending||activeSend)return false;
+                    if(event.getAction()==DragEvent.ACTION_DRAG_ENTERED)view.animate().scaleX(1.12f).scaleY(1.12f).setDuration(140).start();
+                    if(event.getAction()==DragEvent.ACTION_DRAG_EXITED||event.getAction()==DragEvent.ACTION_DRAG_ENDED)view.animate().scaleX(1).scaleY(1).setDuration(150).start();
+                    if(event.getAction()==DragEvent.ACTION_DROP){view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);select.accept(device);}
+                    return true;
+                });
                 radar.addView(tile,new FrameLayout.LayoutParams(dp(100),-2));
             }
             target.addView(radar,new LinearLayout.LayoutParams(-1,dp(260)));
@@ -821,8 +1054,8 @@ public class MainActivity extends Activity {
         rings(radar,Collections.emptyList(),d->{});
         add(body,button("Scan sender QR",true,this::scanPermission),14);
         add(body,option("Enter sender code","device",()->senderCode(null)),8);
-        if(advertiser!=null)add(body,centered("For a sender who selected you • "+advertiser.pin(),14,MUTED,false),16);
-        addProgress();status("Ready to connect");
+        if(advertiser!=null&&prefs().getBoolean("visible",true))add(body,centered("For a sender who selected you • "+advertiser.pin(),14,MUTED,false),16);
+        showLinkControl();addProgress();status("Ready to connect");
         add(body,button("Stop receiving",false,this::stopReceive),12);
         Runnable scan=new Runnable(){
             String previous="";
@@ -898,7 +1131,8 @@ public class MainActivity extends Activity {
         if(!extraPeers.isEmpty()){error("Choose just one receiver for clipboard sharing.");return;}
         Pairing destination=peer;
         new AlertDialog.Builder(this).setTitle("Clipboard • "+destination.host)
-            .setItems(new String[]{"Send copied text","Get copied text"},(d,which)->{
+            .setItems(new String[]{"Send copied text","Get copied text","Sync new text and images"},(d,which)->{
+                if(which==2){startLink(destination);return;}
                 String offer=which==0?clipboardValue():null;
                 if(which==0&&offer==null){error("Copy some plain text first.");return;}
                 Runnable exchange=()->{
@@ -924,16 +1158,25 @@ public class MainActivity extends Activity {
         ClipData clip=ClipData.newPlainText("NearDrop pairing",value);if(Build.VERSION.SDK_INT>=33){android.os.PersistableBundle extras=new android.os.PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);}((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);Toast.makeText(this,"Full pairing code copied",Toast.LENGTH_SHORT).show();
     }
     private boolean askConsent(String name,long total){boolean okay=promptConsent("Incoming file",Collections.singletonList(name+" • "+bytes(total)),"The securely paired device wants to send this file. Accept only if you recognize it.");if(okay)synchronized(this){receiveDone.clear();receiveTotals.clear();receiveTotals.put(name,total);}return okay;}
-    private boolean askBatchConsent(List<TransferEngine.Offer> offers){ArrayList<String> lines=new ArrayList<>();long total=0;for(TransferEngine.Offer o:offers){total+=o.bytes;lines.add(o.name+" • "+bytes(o.bytes));}boolean okay=promptConsent("Incoming files · "+offers.size(),lines,"Accept these exact "+offers.size()+" files ("+bytes(total)+") from the paired device?");if(okay)synchronized(this){receiveDone.clear();receiveTotals.clear();for(TransferEngine.Offer o:offers)receiveTotals.put(o.name,o.bytes);}return okay;}
-    private boolean promptConsent(String title,List<String> lines,String explanation){
+    private boolean askBatchConsent(List<TransferEngine.Offer> offers){ArrayList<String> lines=new ArrayList<>();long total=0;for(TransferEngine.Offer o:offers){total+=o.bytes;lines.add(o.name+" • "+bytes(o.bytes));}boolean okay=promptConsent("Incoming files · "+offers.size(),lines,"Accept "+offers.size()+" files ("+bytes(total)+")? Any previews are supplied by the sender.",offers);if(okay)synchronized(this){receiveDone.clear();receiveTotals.clear();for(TransferEngine.Offer o:offers)receiveTotals.put(o.name,o.bytes);}return okay;}
+    private boolean promptConsent(String title,List<String> lines,String explanation){return promptConsent(title,lines,explanation,null);}
+    private boolean promptConsent(String title,List<String> lines,String explanation,List<TransferEngine.Offer> offers){
         if(!receivingWanted||destroyed)return false;final CountDownLatch latch=new CountDownLatch(1);final AtomicBoolean answer=new AtomicBoolean(false);final AtomicReference<AlertDialog> owned=new AtomicReference<>();
         synchronized(this){if(approval!=null)return false;approval=latch;started=SystemClock.elapsedRealtime();}
-        ui(()->{if(!receivingWanted||destroyed||approval!=latch){latch.countDown();return;}LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text(explanation,15,MUTED,false),0);ScrollView list=new ScrollView(this);LinearLayout rows=new LinearLayout(this);rows.setOrientation(1);for(String line:lines){LinearLayout item=card();add(item,text(line,16,TEXT,true),0);add(rows,item,8);}list.addView(rows);content.addView(list,new LinearLayout.LayoutParams(-1,Math.min(dp(280),dp(64)*Math.max(1,lines.size()))));approvalDialog=new AlertDialog.Builder(this).setTitle(title).setView(content).setPositiveButton("Accept",(d,w)->{answer.set(true);latch.countDown();}).setNegativeButton("Decline",(d,w)->latch.countDown()).setOnCancelListener(d->latch.countDown()).create();owned.set(approvalDialog);approvalDialog.show();});
+        ui(()->{if(!receivingWanted||destroyed||approval!=latch){latch.countDown();return;}LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text(explanation,15,MUTED,false),0);ScrollView list=new ScrollView(this);LinearLayout rows=new LinearLayout(this);rows.setOrientation(1);for(String line:lines){
+            LinearLayout item=card();add(item,text(line,16,TEXT,true),0);
+            byte[] hint=offers==null?null:offers.get(rows.getChildCount()).preview;
+            if(hint!=null){
+                if(hint.length==12288)item.addView(thumb(hint),new LinearLayout.LayoutParams(dp(80),dp(80)));
+                else add(item,text(Previews.excerpt(hint),14,MUTED,false),6);
+            }
+            add(rows,item,8);
+        }list.addView(rows);content.addView(list,new LinearLayout.LayoutParams(-1,Math.min(dp(280),dp(160)*Math.max(1,lines.size()))));approvalDialog=new AlertDialog.Builder(this).setTitle(title).setView(content).setPositiveButton("Accept",(d,w)->{answer.set(true);latch.countDown();}).setNegativeButton("Decline",(d,w)->latch.countDown()).setOnCancelListener(d->latch.countDown()).create();owned.set(approvalDialog);approvalDialog.show();});
         try{latch.await(title.equals("Nearby pairing request")?25:90,TimeUnit.SECONDS);}catch(InterruptedException e){Thread.currentThread().interrupt();}
         boolean accepted=receivingWanted&&answer.get();synchronized(this){if(approval==latch)approval=null;}ui(()->{AlertDialog old=owned.get();if(old!=null)old.dismiss();if(approvalDialog==old)approvalDialog=null;});return accepted;
     }
     private void stopReceive(){
-        receivingWanted=false;closeAdvertiser();if(approval!=null)approval.countDown();TransferEngine.Receiver r=receiver;receiver=null;
+        stopLink();receivingWanted=false;closeAdvertiser();if(approval!=null)approval.countDown();TransferEngine.Receiver r=receiver;receiver=null;
         if(r!=null)receiverWork.submit(()->{try{r.close();}catch(Exception ignored){}});
         stopServiceIfIdle();showHome();
     }
@@ -1018,7 +1261,7 @@ public class MainActivity extends Activity {
         layout("updates","Check for updates","NearDrop contacts GitHub only during this requested check. No automatic installation.");
         TextView report=text("Checking published releases…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
         discoveryWork.submit(()->{try{
-            UpdateManager.Release release=UpdateManager.check("0.4.4","universal.apk");updateRelease=release;
+            UpdateManager.Release release=UpdateManager.check("0.5.0","universal.apk");updateRelease=release;
             ui(()->{if(!screen.equals("updates"))return;report.setText(release.isNewer?"New version "+release.version+(release.prerelease?" (test release)":"")+"\n\nSHA-256: "+release.sha256:"NearDrop is up to date with the latest release available.");
                 if(release.isNewer)add(c,button("Open release download",true,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(release.downloadUrl.toString())));}catch(Exception e){error("No browser can open the download.");}}),12);if(release.isNewer)add(c,button("Verify downloaded APK",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,VERIFY_APK);}),8);});
         }catch(Exception e){ui(()->{if(screen.equals("updates"))report.setText("Update check unavailable. Internet access is optional for NearDrop.\n"+safe(e));});}});
@@ -1163,7 +1406,7 @@ public class MainActivity extends Activity {
         if(receivingWanted){new AlertDialog.Builder(this).setTitle("Stop receiving?").setMessage("The pairing session will close.").setPositiveButton("Stop",(d,w)->stopReceive()).setNegativeButton("Stay",null).show();return;}
         if(activeSend){new AlertDialog.Builder(this).setTitle("Return to Home?").setMessage("The current transfer can continue in the background with its notification. Open Transfers to monitor it.").setPositiveButton("Go Home",(d,w)->showHome()).setNegativeButton("Stay",null).show();return;}showHome();
     }
-    @Override protected void onResume(){super.onResume();if("home".equals(screen))showHome();else if("settings".equals(screen))showSettings();}
+    @Override protected void onResume(){super.onResume();foreground=true;tileLaunch();if("home".equals(screen))showHome();else if("settings".equals(screen))showSettings();}
     private void openReceived(File file,boolean share){Uri u=ReceivedProvider.uri(this,relativeReceived(file));String mime=getContentResolver().getType(u);if(mime==null)mime="application/octet-stream";Intent i;if(share)i=new Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM,u);else i=new Intent(Intent.ACTION_VIEW).setDataAndType(u,mime);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);i.setClipData(ClipData.newRawUri(file.getName(),u));try{startActivity(Intent.createChooser(i,share?"Share file":"Open file"));}catch(ActivityNotFoundException e){error("No application can open this type of file.");}}
     @Override public void onBackPressed(){if(screen.equals("home"))super.onBackPressed();else goHome();}
     private void scanPermission(){

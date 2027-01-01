@@ -25,7 +25,7 @@ final class LocalState {
     final File path;
     final List<Entry> queue=new ArrayList<>();
     final List<Receipt> history=new ArrayList<>();
-    boolean dark=false,parallel=false;
+    boolean dark=false,parallel=true,visible=true,previews=false,follow=true;
     File destination;
     String warning="";
     static LocalState load(boolean preview)throws IOException {
@@ -45,7 +45,10 @@ final class LocalState {
         try(InputStream in=new BufferedInputStream(new FileInputStream(path))){p.load(in);}
         catch(IllegalArgumentException e){throw new IOException("Invalid local state",e);}
         s.dark=Boolean.parseBoolean(p.getProperty("dark","false"));
-        s.parallel=Boolean.parseBoolean(p.getProperty("parallel","false"));
+        s.parallel=Boolean.parseBoolean(p.getProperty("parallel","true"));
+        s.visible=Boolean.parseBoolean(p.getProperty("visible","true"));
+        s.previews=Boolean.parseBoolean(p.getProperty("previews","false"));
+        s.follow=Boolean.parseBoolean(p.getProperty("follow","false"));
         String dest=p.getProperty("destination","");if(!dest.isEmpty())s.destination=new File(dest);
         for(int i=0;i<count(p,"queue.count",MAX_QUEUE);i++){
             try{
@@ -80,6 +83,9 @@ final class LocalState {
         File parent=path.getParentFile();
         if(!parent.isDirectory()&&!parent.mkdirs())throw new IOException("Cannot create NearDrop data folder");
         Properties p=new Properties();p.setProperty("dark",Boolean.toString(dark));p.setProperty("parallel",Boolean.toString(parallel));
+        p.setProperty("visible",Boolean.toString(visible));
+        p.setProperty("previews",Boolean.toString(previews));
+        p.setProperty("follow",Boolean.toString(follow));
         if(destination!=null)p.setProperty("destination",destination.getAbsolutePath());
         p.setProperty("queue.count",Integer.toString(queue.size()));
         for(int i=0;i<queue.size();i++){

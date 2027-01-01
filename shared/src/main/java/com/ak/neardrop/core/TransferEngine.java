@@ -18,6 +18,8 @@ public final class TransferEngine {
     public interface Listener {
         boolean accept(String name,long bytes);
         // A null offer requests text. Null response always declines.
+        default ClipLink link(String host){return null;}
+        default byte[] preview(File source,String name){return null;}
         default String clipboard(String host,String offer){return null;}
         default boolean acceptBatch(List<Offer> offers){for(Offer offer:offers)if(!accept(offer.name,offer.bytes))return false;return true;}
         /** Called after consent, only for a different existing regular file. */
@@ -50,7 +52,18 @@ public final class TransferEngine {
             if(in.readUnsignedByte()!=OK)throw new IOException("Clipboard declined or pairing expired");
             return data==null?readClip(in):"";
         });
-    }    public enum DuplicatePolicy {RENAME,SKIP,REPLACE}
+    }
+    public static void sync(Pairing pair,ClipLink link)throws Exception{
+        try{
+            connect(pair,link.stopped,(in,out)->{
+                out.writeUTF(ClipLink.MAGIC);out.writeUTF(pair.token);out.flush();
+                if(in.readUnsignedByte()!=OK)throw new IOException("Clipboard declined");
+                link.run(in,out,true);return null;
+            });
+        }finally{if(!link.stopped.get())link.finish();}
+    }
+    public enum DuplicatePolicy {RENAME,SKIP,REPLACE}
+    private static final String PREVIEW="NEARDROP-BATCH-3";
     private static final String V4_BATCH="NEARDROP-BATCH-2",V4_GRANTED="NEARDROP-GRANTED-2";
     private static final String MAGIC="NEARDROP-1", BATCH_MAGIC="NEARDROP-BATCH-1", GRANTED_MAGIC="NEARDROP-GRANTED-1";
     private static final int MAX_BATCH=100,MAX_GRANTS=128,MAX_STREAMS=3;
@@ -82,7 +95,9 @@ public final class TransferEngine {
     private static void checkCancelled(AtomicBoolean c)throws InterruptedIOException{if(c!=null&&c.get())throw new InterruptedIOException("Transfer paused. Retry the same file and pairing code to resume.");}
     public static final class Offer {
         public final String name,sha256;public final long bytes;
-        private Offer(Manifest m){name=m.name;bytes=m.size;sha256=hex(m.hash);}
+        public final byte[] preview;
+        private Offer(Manifest m){this(m,null);}
+        private Offer(Manifest m,byte[] preview){this.preview=preview;name=m.name;bytes=m.size;sha256=hex(m.hash);}
     }
     public static final class SendFile {
         public final File file;public final String name;
@@ -147,7 +162,7 @@ public final class TransferEngine {
                 candidate.setReuseAddress(false);candidate.bind(new InetSocketAddress(bind,0),8);candidate.setSoTimeout(1000);TlsIdentity.tlsOnly(candidate);
             }catch(Exception e){if(candidate!=null)try{candidate.close();}catch(IOException ignored){}store.close();throw e;}
             server=candidate;pairing=new Pairing(bind.getHostAddress(),server.getLocalPort(),hex(secret),identity.fingerprint);
-            workers=new ThreadPoolExecutor(MAX_STREAMS,MAX_STREAMS,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<Runnable>(6),r->{Thread t=new Thread(r,"NearDrop receive worker");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
+            workers=new ThreadPoolExecutor(MAX_STREAMS+1,MAX_STREAMS+1,0L,TimeUnit.MILLISECONDS,new ArrayBlockingQueue<Runnable>(6),r->{Thread t=new Thread(r,"NearDrop receive worker");t.setDaemon(true);return t;},new ThreadPoolExecutor.AbortPolicy());
             thread=new Thread(this::loop,"NearDrop receiver");thread.setDaemon(true);thread.start();
         }
         public Pairing pairing(){return pairing;}
@@ -187,6 +202,17 @@ public final class TransferEngine {
             DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),BUFFER));
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),BUFFER));
             String protocol=in.readUTF();
+            if(ClipLink.MAGIC.equals(protocol)){
+                if(!authenticated(in)||!clipBusy.compareAndSet(false,true)){answer(out,REJECT);return;}
+                try{
+                    ClipLink link=listener.link(socket.getInetAddress().getHostAddress());
+                    if(link==null||closing){if(link!=null)link.finish();answer(out,REJECT);return;}
+                    try{answer(out,OK);socket.setSoTimeout(15000);}
+                    catch(IOException e){link.finish();throw e;}
+                    link.run(in,out,false);
+                }finally{clipBusy.set(false);}
+                return;
+            }
             if(CLIP.equals(protocol)){
                 if(!authenticated(in)||!clipBusy.compareAndSet(false,true)){answer(out,REJECT);return;}
                 try{
@@ -200,10 +226,10 @@ public final class TransferEngine {
                 }finally{clipBusy.set(false);}
                 return;
             }
-            boolean v4=V4_BATCH.equals(protocol)||V4_GRANTED.equals(protocol);
+            boolean v4=PREVIEW.equals(protocol)||V4_BATCH.equals(protocol)||V4_GRANTED.equals(protocol);
             if(!v4&&!MAGIC.equals(protocol)&&!BATCH_MAGIC.equals(protocol)&&!GRANTED_MAGIC.equals(protocol)){answer(out,REJECT);return;}
             if(!authenticated(in)){answer(out,REJECT);return;}
-            if(BATCH_MAGIC.equals(protocol)||V4_BATCH.equals(protocol)){approveBatch(in,out,v4);return;}
+            if(BATCH_MAGIC.equals(protocol)||V4_BATCH.equals(protocol)||PREVIEW.equals(protocol)){approveBatch(in,out,v4,PREVIEW.equals(protocol));return;}
             String grant=GRANTED_MAGIC.equals(protocol)||V4_GRANTED.equals(protocol)?in.readUTF():null;final Manifest m;
             try{m=Manifest.read(in,v4);}catch(RuntimeException e){answer(out,REJECT);return;}
             if(grant!=null){
@@ -220,11 +246,19 @@ public final class TransferEngine {
                 if(closing){answer(out,REJECT);return;}receiveFile(m,in,out,v4);
             }
         }
-        private void approveBatch(DataInputStream in,DataOutputStream out,boolean v4)throws IOException{
+        private void approveBatch(DataInputStream in,DataOutputStream out,boolean v4,boolean previews)throws IOException{
             int count=in.readInt();if(count<1||count>MAX_BATCH){answer(out,REJECT);return;}
             ArrayList<Offer> offers=new ArrayList<>(count);Set<String> ids=new HashSet<>(),names=new HashSet<>();
             try{for(int i=0;i<count;i++){
-                Manifest m=Manifest.read(in,v4);if(!ids.add(m.id))throw new IllegalArgumentException("Duplicate manifest");TransferPaths.addUnique(names,m.name);offers.add(new Offer(m));
+                Manifest m=Manifest.read(in,v4);if(!ids.add(m.id))throw new IllegalArgumentException("Duplicate manifest");TransferPaths.addUnique(names,m.name);byte[] thumbnail=null;
+                if(previews){
+                    int len=in.readUnsignedShort();
+                    if(len>0){
+                        if(i>=12||len!=64*64*3&&len>512)throw new IOException("Invalid preview");
+                        thumbnail=new byte[len];in.readFully(thumbnail);
+                    }
+                }
+                offers.add(new Offer(m,thumbnail));
             }}catch(RuntimeException e){answer(out,REJECT);return;}
             synchronized(consentLock){
                 if(grants.size()>=MAX_GRANTS||closing||!listener.acceptBatch(Collections.unmodifiableList(offers))||closing){answer(out,REJECT);return;}
@@ -348,6 +382,20 @@ public final class TransferEngine {
         sendPrepared(pairing,prepare(source,listener,cancelled),null,listener,cancelled,false,null);
     }
     private static void sendPrepared(Pairing pairing,Prepared p,String grant,Listener listener,AtomicBoolean cancelled,boolean v4,AdaptiveTransfer adaptive)throws Exception{
+        for(int attempt=0;;attempt++){
+            try{sendOnce(pairing,p,grant,listener,cancelled,v4,adaptive);return;}
+            catch(IOException e){
+                if(!adaptiveRetry(e)||grant==null||attempt>=3)throw e;
+                checkCancelled(cancelled);
+                listener.status("Connection lost • reconnecting "+(attempt+1)+"/3");
+                for(int i=0;i<(10<<attempt);i++){Thread.sleep(100);checkCancelled(cancelled);}
+            }
+        }
+    }
+    private static boolean adaptiveRetry(IOException e){
+        return e instanceof SocketException||e instanceof SocketTimeoutException||e instanceof EOFException;
+    }
+    private static void sendOnce(Pairing pairing,Prepared p,String grant,Listener listener,AtomicBoolean cancelled,boolean v4,AdaptiveTransfer adaptive)throws Exception{
         p.check();Manifest m=p.manifest;
         connect(pairing,cancelled,(in,out)->{
             out.writeUTF(grant==null?MAGIC:v4?V4_GRANTED:GRANTED_MAGIC);out.writeUTF(pairing.token);if(grant!=null)out.writeUTF(grant);
@@ -387,8 +435,23 @@ public final class TransferEngine {
         ArrayList<Prepared> prepared=new ArrayList<>();Set<String> names=new HashSet<>();boolean nested=false;
         for(SendFile file:new ArrayList<>(files)){TransferPaths.addUnique(names,file.name);nested|=file.name.contains("/");prepared.add(prepare(file,listener,cancelled));}
         final boolean v4=nested||adaptive;
+        List<byte[]> previews=new ArrayList<>();
+        if(adaptive)for(Prepared p:prepared){
+            if(previews.size()==12)break;
+            byte[] sample=listener.preview(p.source.file,p.manifest.name);
+            previews.add(sample!=null&&(sample.length<=512||sample.length==12288)?sample:null);
+        }
+        boolean show=previews.stream().anyMatch(Objects::nonNull);
         String grant=connect(pairing,cancelled,(in,out)->{
-            out.writeUTF(v4?V4_BATCH:BATCH_MAGIC);out.writeUTF(pairing.token);out.writeInt(prepared.size());for(Prepared p:prepared)p.manifest.write(out);
+            out.writeUTF(show?PREVIEW:v4?V4_BATCH:BATCH_MAGIC);out.writeUTF(pairing.token);out.writeInt(prepared.size());
+            for(int i=0;i<prepared.size();i++){
+                prepared.get(i).manifest.write(out);
+                if(show){
+                    byte[] sample=i<previews.size()?previews.get(i):null;
+                    out.writeShort(sample==null?0:sample.length);
+                    if(sample!=null)out.write(sample);
+                }
+            }
             out.flush();listener.status("Waiting for approval of "+prepared.size()+" files…");
             if(in.readUnsignedByte()!=READY)throw new IOException("Batch rejected or unsupported; update receiver or request approval");
             String g=in.readUTF();if(!Pairing.hex64(g))throw new IOException("Invalid batch grant");return g;
@@ -397,6 +460,7 @@ public final class TransferEngine {
         int streams=Math.min(parallelism,(int)Math.max(1,largeCount));
         AdaptiveTransfer tuning=adaptive?AdaptiveTransfer.runtime(parallelism):null;
         AtomicBoolean stop=cancelled==null?new AtomicBoolean():cancelled;
+        if(tuning!=null&&streams>1)tuning.startParallel();
         if(streams<=1){for(Prepared p:prepared){checkCancelled(stop);sendPrepared(pairing,p,grant,listener,stop,v4,tuning);}return;}
         ExecutorService pool=Executors.newFixedThreadPool(streams,r->{Thread t=new Thread(r,"NearDrop batch sender");t.setDaemon(true);return t;});
         try{
