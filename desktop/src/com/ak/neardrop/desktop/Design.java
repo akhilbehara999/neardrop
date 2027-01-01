@@ -23,7 +23,7 @@ final class Design {
     }
     static Color primaryFill(){return new Color(0xc43e12);}
 
-    private static boolean motion(){
+    static boolean motion(){
         return !GraphicsEnvironment.isHeadless() &&
             !Boolean.FALSE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.animation")) &&
             !Boolean.FALSE.equals(Toolkit.getDefaultToolkit().getDesktopProperty("win.clientAreaAnimation"));

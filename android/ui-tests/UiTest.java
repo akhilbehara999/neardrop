@@ -15,6 +15,12 @@ import java.util.concurrent.TimeUnit;
 @Config(sdk=35,qualifiers="w384dp-h820dp-mdpi",application=Application.class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 public class UiTest{
+ int switches(View v){
+    if(v instanceof Switch)return 1;
+    int n=0;
+    if(v instanceof ViewGroup g)for(int i=0;i<g.getChildCount();i++)n+=switches(g.getChildAt(i));
+    return n;
+ }
  void render(View v,String name)throws Exception{
     org.robolectric.shadows.ShadowLooper.shadowMainLooper().idleFor(400,TimeUnit.MILLISECONDS);
     int w=RuntimeEnvironment.getApplication().getResources().getConfiguration().screenWidthDp;
@@ -87,10 +93,9 @@ public class UiTest{
     a.onBackPressed();Assert.assertNotNull(label(root,"Send"));
     go(a,"discardPending");go(a,"showSend");
     ((View)label(root,"Sync clipboard").getParent().getParent()).performClick();
-    go(a,"endInvite");
-    panel=(LinearLayout)((LinearLayout)body.get(a)).getChildAt(0);
-    draw.invoke(a,panel,qr,"042618",true);render(root,"sync");
+    Assert.assertEquals("send",screen.get(a));
     Assert.assertNull(label(root,"042618"));
+    Assert.assertNotNull(label(root,"Scan the QR on your Windows PC"));
     a.onBackPressed();go(a,"chooseNetwork");render(root,"receive");
     Assert.assertNotNull(label(root,"Scan QR"));Assert.assertNotNull(label(root,"Enter code"));
     Assert.assertNull(label(root,"Stop receiving"));
@@ -114,7 +119,7 @@ public class UiTest{
     receiving.set(a,false);
     go(a,"showRecent");render(root,"history");
     go(a,"showSettings");render(root,"settings");
-    Assert.assertNotNull(label(root,"Check stable releases at startup"));
+    Assert.assertEquals(3,switches(root));
     View keep=label(root,"Keep synced text");Assert.assertNotNull(keep);keep.performClick();
     go(a,"showHome");
     Assert.assertNotNull(label(root,"Clipboard history"));

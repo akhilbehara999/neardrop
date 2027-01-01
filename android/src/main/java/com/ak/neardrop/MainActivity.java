@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
     private volatile ClipLink link;
     private volatile boolean foreground;
     private Button liveButton;
-    private boolean previews(){return prefs().getBoolean("previews",false);}
+    private boolean previews(){return false;}
     private void tileLaunch(){
         if(tileTime==0||SystemClock.elapsedRealtime()-tileTime>5000)return;
         tileTime=0;
@@ -217,7 +217,7 @@ public class MainActivity extends Activity {
     private int BG=0xfff4f6fa, PANEL=0xffffffff, STROKE=0xffdce1ea, MINT=0xffc73d12, TEXT=0xff192131, MUTED=0xff586477, RED=0xffa72d35, TINT=0xffffe8dc, GREEN=0xff366b49;
     private static final int PICK=21,SAVE=22,CAMERA_PERMISSION=23,NOTIFICATION_PERMISSION=24,FOLDER_PICK=25,PREFERRED_FOLDER=26,VERIFY_APK=27,MAX_BATCH=100;
     private static final long MAX_FILE=1L<<40;
-    private boolean dark,experimental;
+    private boolean dark;
     private WifiManager.MulticastLock discoveryLock,receiverDiscoveryLock;
     private final ExecutorService discoveryWork=Executors.newSingleThreadExecutor();
     private final ArrayList<History> sentHistory=new ArrayList<>();
@@ -269,7 +269,6 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state){
         dark=prefs().getBoolean("dark",(getResources().getConfiguration().uiMode&48)==32);
-        experimental=prefs().getBoolean("parallel",true);
         File[] cached=getCacheDir().listFiles();
         if(cached!=null)for(File file:cached)if(file.getName().startsWith("clip-")&&file.lastModified()<System.currentTimeMillis()-3600000)file.delete();
         if(dark){setTheme(getResources().getIdentifier("AppDark","style",getPackageName()));BG=0xff12151b;PANEL=0xff1e222b;STROKE=0xff393f4b;MINT=0xffff9876;TEXT=0xfff4f6fa;MUTED=0xffb3bdcc;RED=0xffffa2a2;TINT=0xff492e27;GREEN=0xff8bc9a0;}
@@ -279,7 +278,7 @@ public class MainActivity extends Activity {
         TransferService.stopCallback=()->{if(activeSend){paused=true;cancel.set(true);status("Pausing at verified checkpoint…");}if(receivingWanted)stopReceive();else if(link!=null)disconnect();};
         try{ChunkPlan.useNative();plannerReady=true;}
         catch(Exception|LinkageError nativeFailure){try(InputStream in=getAssets().open("neardrop-core.wasm")){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[8192];for(int n;(n=in.read(b))>=0;)if(n>0)out.write(b,0,n);ChunkPlan.install(out.toByteArray());plannerReady=ChunkPlan.size(1)>0;}catch(Exception|LinkageError wasmFailure){plannerReady=false;}}
-        showHome();checkOnLaunch();if(!plannerReady)error("The bundled Blood transfer planner could not start on this device.");else handleShare(getIntent());
+        showHome();if(!plannerReady)error("The bundled Blood transfer planner could not start on this device.");else handleShare(getIntent());
     }
     private int primaryText(){return dark?0xff271609:Color.WHITE;}
     private int solid(){return dark?0xffff9876:0xffbc3913;}
@@ -446,19 +445,6 @@ public class MainActivity extends Activity {
         return tile;
     }
 
-    private void checkOnLaunch(){
-        long now=System.currentTimeMillis();
-        if(!prefs().getBoolean("updates",false)||now-prefs().getLong("checked",0)<86400000L)return;
-        prefs().edit().putLong("checked",now).apply();
-        new Thread(()->{
-            try{
-                UpdateManager.Release release=UpdateManager.checkStable("0.6.1","universal.apk");
-                if(release.isNewer)ui(()->{
-                    if(foreground&&!destroyed)Toast.makeText(this,"NearDrop "+release.version+" available in Settings",Toast.LENGTH_LONG).show();
-                });
-            }catch(IOException ignored){}
-        },"Check releases").start();
-    }
     private void showClips(){
         layout("clips","Clipboard history","Only synced text from this session. Pins keep items until you clear history or close the app.");
         List<ClipHistory.Entry> entries=snippets.list();
@@ -505,33 +491,21 @@ public class MainActivity extends Activity {
         appearance.setChecked(dark);
         appearance.setOnCheckedChangeListener((v,on)->{
             if(on==dark)return;
-            if(activeSend||receivingWanted){appearance.setChecked(dark);error("Finish the active session before changing appearance.");return;}
+            if(activeSend||receivingWanted||link!=null){appearance.setChecked(dark);error("Finish the active session before changing appearance.");return;}
             prefs().edit().putBoolean("dark",on).apply();
             recreate();
         });
         add(preferences,appearance,0);
         divider(preferences);
-        Switch fast=new Switch(this);
-        fast.setText("Parallel transfers");
-        fast.setTextSize(16);
-        fast.setTextColor(TEXT);
-        fast.setMinimumHeight(dp(48));
-        fast.setChecked(experimental);
-        fast.setEnabled(!activeSend);
-        fast.setOnCheckedChangeListener((v,on)->{experimental=on;prefs().edit().putBoolean("parallel",on).apply();});
-        add(preferences,fast,2);
-        add(preferences,text("Send up to three large files at once when supported.",14,MUTED,false),0);
         add(preferences,preference("visible","Visible to nearby devices",true),10);
         add(preferences,text("Off keeps sender QR pairing available. Nearby lists and code lookup require visibility.",13,MUTED,false),0);
-        add(preferences,preference("previews","Send file previews",false),8);
-        add(preferences,text("Includes thumbnails and text excerpts before acceptance.",13,MUTED,false),0);
         Switch clips=preference("clips","Keep synced text",false);
         clips.setOnCheckedChangeListener((v,on)->{
             snippets.enable(on);prefs().edit().putBoolean("clips",on).apply();
         });
         add(preferences,clips,8);
         add(preferences,text("Keep up to 12 items encrypted in memory. View on Home. Turning this off clears pins too.",13,MUTED,false),0);
-        add(preferences,button("Match system theme",false,()->{if(!activeSend&&!receivingWanted){prefs().edit().remove("dark").apply();recreate();}}),8);
+        add(preferences,button("Match system theme",false,()->{if(!activeSend&&!receivingWanted&&link==null){prefs().edit().remove("dark").apply();recreate();}}),8);
         add(body,preferences,16);
 
         add(body,text("Files and devices",18,TEXT,true),24);
@@ -553,9 +527,7 @@ public class MainActivity extends Activity {
         divider(tools);
         add(tools,option("Check for updates","transfers",this::checkUpdates),0);
         add(body,tools,10);
-        add(body,preference("updates","Check stable releases at startup",false),12);
-        add(body,text("Contacts GitHub at most once per day. Downloads require your approval.",13,MUTED,false),0);
-        add(body,centered("NearDrop 0.6.1  •  Update checks use GitHub",13,MUTED,false),18);
+        add(body,centered("NearDrop 0.6.2  •  Update checks use GitHub",13,MUTED,false),18);
     }
     private void networkHelp(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text("No router? Set up a phone hotspot",18,TEXT,true),0);
@@ -576,10 +548,9 @@ public class MainActivity extends Activity {
         }
         add(body,choice("Browse files","Photos, videos and documents","file",this::openPicker),8);
         add(body,choice(link==null?"Sync clipboard":"Clipboard linked",
-            link==null?"Pair once to share copied text and photos":"Tap to disconnect","copy",()->{
+            link==null?"Scan the QR on your Windows PC":"Tap to disconnect","copy",()->{
                 if(link!=null)disconnect();
-                else if(peer!=null)startLink(peer);
-                else showInvitation(true);
+                else scanPermission();
             }),14);
         if(peer!=null&&link==null)showLinkControl();
     }
@@ -890,7 +861,7 @@ public class MainActivity extends Activity {
                 public void skipped(String n,long bytes){ack.add(n);synchronized(MainActivity.this){skippedReceivers.put(n,skippedReceivers.getOrDefault(n,0)+1);}MainActivity.this.status("Receiver skipped existing file "+n);Staged e=byName.get(n);if(e!=null)e.done=e.length;ui(()->refreshActive());}
                 public void status(String m){if(m.startsWith("Waiting for receiver")||m.startsWith("Sending")||m.startsWith("Resuming"))securePeer=true;MainActivity.this.status((receivers.size()>1?"Receiver "+receiverNo+"/"+receivers.size()+" • ":"")+m);}
             };
-            TransferEngine.sendAdaptiveBatch(target,files,outgoing,cancel,experimental?3:1);
+            TransferEngine.sendAdaptiveBatch(target,files,outgoing,cancel,3);
             if(ack.size()!=files.size())throw new IOException("Incomplete transfer to "+target.host+". Files retained for retry.");
             satisfiedPeers.add(target.fingerprint);
         }
@@ -1311,7 +1282,7 @@ public class MainActivity extends Activity {
         layout("updates","Check for updates","NearDrop contacts GitHub only during this requested check. No automatic installation.");
         TextView report=text("Checking published releases…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
         discoveryWork.submit(()->{try{
-            UpdateManager.Release release=UpdateManager.check("0.6.1","universal.apk");updateRelease=release;
+            UpdateManager.Release release=UpdateManager.check("0.6.2","universal.apk");updateRelease=release;
             ui(()->{if(!screen.equals("updates"))return;report.setText(release.isNewer?"New version "+release.version+(release.prerelease?" (test release)":"")+"\n\nSHA-256: "+release.sha256:"NearDrop is up to date with the latest release available.");
                 if(release.isNewer)add(c,button("Open release download",true,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(release.downloadUrl.toString())));}catch(Exception e){error("No browser can open the download.");}}),12);if(release.isNewer)add(c,button("Verify downloaded APK",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,VERIFY_APK);}),8);});
         }catch(Exception e){ui(()->{if(screen.equals("updates"))report.setText("Update check unavailable. Internet access is optional for NearDrop.\n"+safe(e));});}});
@@ -1467,10 +1438,11 @@ public class MainActivity extends Activity {
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA_PERMISSION);return;}showScanner();
     }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
-        super.onRequestPermissionsResult(request,permissions,grants);if(request==CAMERA_PERMISSION){if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)showScanner();else error("Camera access was denied. Enter the sender’s six digits instead.");}
+        super.onRequestPermissionsResult(request,permissions,grants);if(request==CAMERA_PERMISSION){if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)showScanner();else if("send".equals(screen))error("Allow camera access to scan the Windows QR.");else error("Camera access was denied. Enter the sender’s six digits instead.");}
     }
     private void showScanner(){
-        if(!"receive".equals(screen)||receivingWanted)return;
+        boolean sync="send".equals(screen);
+        if((!sync&&!"receive".equals(screen))||receivingWanted)return;
         CameraScanner surface=new CameraScanner(this);
         Dialog dlg=new Dialog(this,android.R.style.Theme_Material_NoActionBar_Fullscreen);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(0xff11141b);
@@ -1483,12 +1455,12 @@ public class MainActivity extends Activity {
         LinearLayout bar=horizontal();bar.setPadding(dp(14),dp(18),dp(16),dp(12));
         NearGraphic back=icon("back",Color.WHITE,44,bar);back.setPadding(dp(10),dp(10),dp(10),dp(10));
         back.setContentDescription("Back");back.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        back.setOnClickListener(v->dlg.dismiss());bar.addView(text("Scan QR",22,Color.WHITE,true));add(root,bar,0);
+        back.setOnClickListener(v->dlg.dismiss());bar.addView(text(sync?"Sync clipboard":"Scan QR",22,Color.WHITE,true));add(root,bar,0);
         FrameLayout frame=new FrameLayout(this);
         frame.addView(surface,new FrameLayout.LayoutParams(-1,-1));
         frame.addView(new ScanGuide(this),new FrameLayout.LayoutParams(-1,-1));
         root.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
-        add(root,centered("Fit the sender’s QR inside the frame",15,Color.WHITE,false),18);
+        add(root,centered(sync?"Windows  ›  Send  ›  Sync clipboard":"Fit the sender’s QR inside the frame",15,Color.WHITE,false),18);
         LinearLayout controls=horizontal();controls.setPadding(dp(20),0,dp(20),dp(26));
         Button light=button("Flashlight",false,()->{});
         light.setOnClickListener(v->{
@@ -1500,10 +1472,10 @@ public class MainActivity extends Activity {
                 surface.camera.setParameters(params);light.setText(on?"Light off":"Flashlight");
             }catch(Exception e){Toast.makeText(this,"Flashlight unavailable",Toast.LENGTH_SHORT).show();}
         });
-        MobileUi.pair(controls,light,button("Enter code",true,()->{dlg.dismiss();senderCode(null);}));
+        if(sync)add(controls,light,0);else MobileUi.pair(controls,light,button("Enter code",true,()->{dlg.dismiss();senderCode(null);}));
         add(root,controls,18);dlg.setContentView(root);
         surface.result=code->{if(!dlg.isShowing())return;dlg.dismiss();connectCode(code);};
-        surface.unavailable=()->{if(dlg.isShowing()){dlg.dismiss();senderCode(null);}};
+        surface.unavailable=()->{if(dlg.isShowing()){dlg.dismiss();if(sync)error("Camera unavailable. Try again.");else senderCode(null);}};
         scanner=dlg;dlg.setOnDismissListener(d->{surface.release();scanner=null;});dlg.show();dlg.getWindow().setLayout(-1,-1);
     }
     private class CameraScanner extends SurfaceView implements SurfaceHolder.Callback,Camera.PreviewCallback{

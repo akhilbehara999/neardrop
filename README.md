@@ -8,102 +8,85 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.0"><img alt="Version 0.6.0 preview" src="https://img.shields.io/badge/v0.6.0-preview-ff7949?style=flat-square"></a>
+  <a href="https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.2"><img alt="Version 0.6.2" src="https://img.shields.io/badge/version-0.6.2-ff7949?style=flat-square"></a>
   <a href="https://github.com/akhilbehara999/neardrop/actions/workflows/verify.yml"><img alt="NearDrop build and test status" src="https://github.com/akhilbehara999/neardrop/actions/workflows/verify.yml/badge.svg?branch=main"></a>
 </p>
 
-## Download NearDrop 0.6.0
+## Download NearDrop 0.6.2
 
-Install the same preview on both devices. For most phones, choose the **universal APK**.
+Install the same version on both devices. For most phones, choose the **universal APK**.
 
 | Platform | Download | Installation |
 | :--- | :--- | :--- |
-| Android 9+ | **[Universal APK ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/NearDrop-0.6.0-universal.apk)** · 3.5 MiB | Install NearDrop Preview on your phone. |
-| Windows x64 | **[Setup EXE ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/NearDrop-0.6.0-Windows-x64-Setup.exe)** · 56.3 MiB | Includes Java and **Send with NearDrop** in File Explorer. |
-| Windows x64 | **[Portable ZIP ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/NearDrop-0.6.0-Windows-x64.zip)** · 56.4 MiB | Extract the whole folder and open `NearDrop.cmd`. |
+| Android 9+ | **[Universal APK ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-universal.apk)** · 3.5 MiB | Install NearDrop on your phone. |
+| Windows x64 | **[Setup EXE ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-Windows-x64-Setup.exe)** | Includes Java and **Send with NearDrop** in File Explorer. |
+| Windows x64 | **[Portable ZIP ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-Windows-x64.zip)** | Extract the whole folder and open `NearDrop.cmd`. |
 
-[Release notes and all files](https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.0) · [SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/SHA256SUMS.txt) · [Source ZIP](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/NearDrop-0.6.0-source.zip)
+[Release notes and all files](https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.2) · [SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/SHA256SUMS.txt) · [Source ZIP](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-source.zip)
 
 > [!IMPORTANT]
-> **This is a preview.** Windows Setup is unsigned. Keep Windows security protections enabled. Android Preview has its own signing certificate and app storage. If you use the original Android app, export any private files you want to keep before uninstalling it.
+> **Pre-release build.** Windows Setup is unsigned. Keep Windows security protections enabled. The Android APK has its own signing certificate and app storage. If you use the original Android app, export any private files you want to keep before uninstalling it.
 
 <details>
 <summary>Android downloads by processor</summary>
 
-- [ARM64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/NearDrop-0.6.0-arm64-v8a.apk) for 64-bit ARM phones and tablets
-- [ARMv7](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/NearDrop-0.6.0-armeabi-v7a.apk) for 32-bit ARM devices
-- [x86_64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.0/NearDrop-0.6.0-x86_64.apk) for compatible Intel or AMD devices and emulators
+- [ARM64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-arm64-v8a.apk) for 64-bit ARM phones and tablets
+- [ARMv7](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-armeabi-v7a.apk) for 32-bit ARM devices
+- [x86_64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-x86_64.apk) for compatible Intel or AMD devices and emulators
 
 </details>
 
-## Your first transfer
+## Send a file
 
-Connect both devices to the same Wi-Fi network, or connect one to the other's hotspot.
+1. Connect both devices to the same Wi-Fi or hotspot.
+2. Choose **Send → Browse files**, select your files, then press **Send**.
+3. On the other device, open **Receive**. Enter the six digits, scan the QR on Android or import the QR image on Windows. With discovery off, use the QR.
+4. Compare the confirmation digits and approve the connection on the sender. Review the incoming files on the receiver before accepting.
 
-1. **Open Send** on the device with your files. It shows a QR invitation and a six-digit code.
-2. **Open Receive** on the other device. Tap the sender on the radar and enter the six digits. You can also scan the sender's QR on Android or import its image on Windows.
-3. **Compare the confirmation digits** on both screens. Approve the connection only if they match.
-4. **Choose files or a folder** on the sender and start the transfer. The receiver reviews the list and approves it before the files move.
-
-On Windows, look in the selected destination folder. On Android, open **Transfers** to find a received file, share it or save a copy.
+On Windows, drop files onto Send or choose **Send with NearDrop** in Explorer. On Android you can also use the system Share menu. Find your transfers under **Settings → Transfers** on Windows or **Transfers** on Android.
 
 ## Inside NearDrop
 
-These screenshots were rendered from the 0.6.0 app code. Select an image to see it at full size.
-
-### Android
-
-<p align="center">
-  <a href="docs/screenshots/android-light-home.png"><img src="docs/screenshots/android-light-home.png" width="30%" alt="Android home in light mode with Send, Receive and Linked clipboard"></a>
-  &nbsp;
-  <a href="docs/screenshots/android-receive.png"><img src="docs/screenshots/android-receive.png" width="30%" alt="Receive radar with Scan sender QR and Enter sender code"></a>
-  &nbsp;
-  <a href="docs/screenshots/android-paired.png"><img src="docs/screenshots/android-paired.png" width="30%" alt="Paired sender choosing files, a folder or text to share"></a>
-</p>
-
-Start from the Android **Share** menu or add the **NearDrop Receive** tile to Quick Settings. Inside NearDrop, hold a queued file to choose a nearby receiver for the whole selection.
-
-### Windows
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-send-dark.png">
-  <img src="docs/screenshots/desktop-send.png" width="100%" alt="Windows Send page with a file drop area, nearby receivers and transfer controls">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-home-dark.png">
+  <img src="docs/screenshots/desktop-home.png" width="100%" alt="Windows home with three round actions for Send, Receive and Settings">
 </picture>
 
-Drag files into **Send**, or right-click a file in Explorer and choose **Send with NearDrop**. On Windows 11, look under **Show more options**. Use <kbd>Ctrl</kbd> + <kbd>1</kbd> through <kbd>5</kbd> to switch pages.
-
-<details>
-<summary>More screenshots · Light and dark themes, radar and settings</summary>
-
-| Windows · Send | Windows · Receive |
-| :---: | :---: |
-| [![Windows Send in dark mode](docs/screenshots/desktop-send-dark.png)](docs/screenshots/desktop-send-dark.png) | [![Windows Receive radar and save folder](docs/screenshots/desktop-receive.png)](docs/screenshots/desktop-receive.png) |
-
 <p align="center">
-  <img src="docs/screenshots/android-home.png" width="30%" alt="Android home in dark mode">
-  &nbsp;
-  <img src="docs/screenshots/android-light-receive.png" width="30%" alt="Android radar in light mode">
-  &nbsp;
-  <img src="docs/screenshots/android-settings.png" width="30%" alt="Android settings for transfers, visibility, previews and clipboard history">
+  <img src="docs/screenshots/android-send.png" width="31%" alt="Browse files or sync clipboard">
+  <img src="docs/screenshots/android-invite.png" width="31%" alt="Sample QR and six-digit code for file sharing">
+  <img src="docs/screenshots/android-receive.png" width="31%" alt="Enter a code or scan a QR">
 </p>
 
-[Windows Home](docs/screenshots/desktop-home.png) · [Light theme](docs/screenshots/desktop-send.png) · [Settings](docs/screenshots/desktop-settings.png) · [Dark settings](docs/screenshots/desktop-settings-dark.png)
+These screens were rendered from 0.6.2. The example QR uses a test address.
+
+<details>
+<summary>More screens</summary>
+
+| Windows Send | Windows Receive |
+| :---: | :---: |
+| ![Send](docs/screenshots/desktop-send.png) | ![Receive](docs/screenshots/desktop-receive.png) |
+
+[Windows settings](docs/screenshots/desktop-settings.png) · [Android settings](docs/screenshots/android-settings.png) · [Android home](docs/screenshots/android-light-home.png)
 
 </details>
 
-## What's new in 0.6.0
+## What changed in 0.6.2
 
-- **Nearby discovery** refreshes sender invitations when the network changes while the pairing screen is open. Remember verified receivers for faster pairing next time.
-- **Storage checks** estimate space before approval and check again as data arrives. Completed receipt records rotate so older transfers don't fill the resume cache.
-- **Clipboard history** can keep up to 12 synced text items encrypted in memory. Pin a snippet, copy it again or clear the list. History is off by default and clears on exit.
-- **Privacy controls** let you share a diagnostic summary without device names, addresses or file paths. Optional startup checks look for stable releases on GitHub at most once a day.
-- **Navigation** adds Windows keyboard shortcuts and primary navigation labels in Hindi and Telugu.
+- Windows opens with three animated buttons. Press **Esc** to return home.
+- Both apps have three settings switches for dark mode, discovery and synced text history.
+- Large batches can use parallel transfers automatically. File offers omit previews. Updates are checked manually.
+- The Android launcher now displays **NearDrop**. The package identity and signing certificate remain compatible with the previous preview.
 
 ## Link your clipboards
 
-For a single message, choose **Share text or link**. For ongoing exchange, pair the devices, open **Linked clipboard** and approve sync on both ends. Copy new text, links or a screenshot on one device to replace the clipboard on the other.
+1. On Windows, select **Send → Sync clipboard** to display a QR.
+2. On Android, tap **Send → Sync clipboard** and point the phone at the Windows QR.
+3. Compare the confirmation digits and approve clipboard sync on both screens. Copy new text or an image to share it.
 
-Keep NearDrop open on Android. Leaving the page, switching apps or waiting five idle minutes ends sync. Disconnect before copying passwords or codes because sensitive-content filters can miss them.
+Back keeps the link. Android pauses clipboard access when NearDrop loses focus or the phone locks. Returning can sync the latest copy. Selecting text or a photo alone does not share it. Use **Share → NearDrop → Copy and sync** for supported content.
+
+Five idle minutes end sync. Disconnect before copying passwords or codes because sensitive-content filters can miss them.
 
 <details>
 <summary>Clipboard limits and history</summary>
@@ -119,7 +102,7 @@ Enable **Keep synced text** in Settings. Disconnect sync to review saved items o
 <details>
 <summary>My other device doesn't appear</summary>
 
-Keep Send and Receive open on the same local network. Check **Visible to nearby devices** in Settings. If discovery is blocked, try the sender QR. Guest Wi-Fi can prevent devices from communicating even when both have internet access. Try a personal hotspot or open the network check in Settings. Allow Windows firewall access only on a trusted private network.
+Keep Send and Receive open on the same local network. Check **Discoverable** on Windows or **Visible to nearby devices** in Settings. If discovery is blocked, try the sender QR. Guest Wi-Fi can prevent devices from communicating even when both have internet access. Try a personal hotspot or open the network check in Settings. Allow Windows firewall access only on a trusted private network.
 
 </details>
 
@@ -133,17 +116,17 @@ Free space on the receiver and retry with the same source files and destination.
 <details>
 <summary>How many files can I send? What happens to duplicates?</summary>
 
-Each batch supports up to 100 files. Folders keep their relative paths, and empty directories are omitted. You can send to up to eight receivers, each with independent approval. Parallel mode can transfer several large files at once. When a different file has the same name, the receiver chooses **Rename**, **Skip** or **Replace**.
+Each batch supports up to 100 files. Folders keep their relative paths, and empty directories are omitted. Parallel mode can transfer several large files at once. When a different file has the same name, the receiver chooses **Rename**, **Skip** or **Replace**.
 
 </details>
 
 ## Privacy and verification
 
-NearDrop uses direct TLS connections and verifies chunks and completed files with SHA-256. The receiver approves each batch, including transfers from remembered devices. Optional sender previews can reveal thumbnails or text excerpts before approval. Keep pairing codes and QR images private.
+NearDrop uses direct TLS connections and verifies chunks and completed files with SHA-256. The receiver approves each batch, including transfers from remembered devices. Keep pairing codes and QR images private.
 
 The 0.6.0 test run verified **10,000 files in 100 batches** and a **1 GiB transfer** over local loopback. Physical Wi-Fi performance, device compatibility and independent security review remain open.
 
-[Privacy guide](PRIVACY.md) · [Test results](docs/qa/results-0.6.0.md) · [Device checklist](docs/qa/release-0.6.0.md) · [Report an issue](https://github.com/akhilbehara999/neardrop/issues/new)
+[Privacy guide](PRIVACY.md) · [0.6.2 verification and device checklist](docs/qa/release-0.6.2.md) · [Report an issue](https://github.com/akhilbehara999/neardrop/issues/new)
 
 ## For developers
 

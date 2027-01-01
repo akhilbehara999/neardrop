@@ -21,7 +21,7 @@ public final class NetworkDiagnostics{
         }
         /** Explicit allowlist. Do not include adapter names, addresses, paths or log messages. */
         public String export(boolean android){
-            return "NearDrop 0.6.0 • "+(android?"Android":"Desktop")+
+            return "NearDrop 0.6.2 • "+(android?"Android":"Desktop")+
                 "\nLocal network ready: "+localAddressReady+
                 "\nStorage ready: "+storageReady+
                 "\nFree space: "+(usableBytes/(1024*1024*1024L))+" GiB";

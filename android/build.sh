@@ -10,8 +10,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT="$ROOT/tools/android/android-15"
 SDK="$ROOT/tools/android/android-35/android.jar"
 OUT="$ROOT/android/build"
-VERSION_NAME=0.6.1
-VERSION_CODE=11
+VERSION_NAME=0.6.2
+VERSION_CODE=12
 ALL_ABIS=(arm64-v8a armeabi-v7a x86_64)
 mkdir -p "$OUT"/{classes,dex,assets,dexjars}
 rm -rf "$OUT/classes" "$OUT/assets" "$OUT/lib"
@@ -42,7 +42,6 @@ if [[ "${NEARDROP_PREVIEW:-0}" == 1 ]]; then
   sed -e 's/package="com.ak.neardrop"/package="com.ak.neardrop.preview"/' \
       -e 's/android:name="\./android:name="com.ak.neardrop./g' \
       -e 's/com.ak.neardrop.received/com.ak.neardrop.preview.received/' \
-      -e 's/android:label="NearDrop"/android:label="NearDrop Preview"/' \
       "$manifest" > "$OUT/AndroidManifest.xml"
   manifest="$OUT/AndroidManifest.xml"
 fi
