@@ -23,7 +23,9 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import com.ak.neardrop.core.Pairing;
+import com.ak.neardrop.core.Navigation;
 import com.ak.neardrop.core.ClipLink;
+import com.ak.neardrop.core.ClipHistory;
 import com.ak.neardrop.core.Previews;
 import com.ak.neardrop.core.ChunkPlan;
 import com.ak.neardrop.core.TransferEngine;
@@ -38,6 +40,7 @@ import com.google.zxing.qrcode.QRCodeWriter;
 
 public class MainActivity extends Activity {
     static volatile long tileTime;
+    private final ClipHistory snippets=new ClipHistory();
     private volatile ClipLink link;
     private volatile boolean foreground;
     private Button liveButton;
@@ -55,7 +58,8 @@ public class MainActivity extends Activity {
     }
     private void updateLink(){
         if(liveButton!=null){
-            liveButton.setText("Stop clipboard sync");
+            liveButton.setText("Clipboard linked  •  Disconnect");
+            liveButton.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             liveButton.setVisibility(link==null?View.GONE:View.VISIBLE);
         }
     }
@@ -70,7 +74,7 @@ public class MainActivity extends Activity {
             .setPositiveButton("Enable sync",(d,w)->{
                 if(!foreground||link!=null){callback.accept(null);return;}
                 final ClipLink[] owner=new ClipLink[1];
-                owner[0]=new ClipLink(new PhoneClipboard(this,()->{if(link==owner[0])stopLink();}));
+                owner[0]=new ClipLink(new PhoneClipboard(this,()->{if(link==owner[0])stopLink();}),snippets);
                 link=owner[0];updateLink();callback.accept(link);
             }).setOnCancelListener(d->callback.accept(null))
             .setNegativeButton("Cancel",(d,w)->callback.accept(null)).show();
@@ -122,7 +126,7 @@ public class MainActivity extends Activity {
                     try{
                         List<Discovery.Nearby> found=Discovery.scan(1100);
                         StringBuilder key=new StringBuilder();
-                        for(Discovery.Nearby d:found)key.append(d.host).append(d.fingerprint).append(d.name);
+                        for(Discovery.Nearby d:found)key.append(d.host).append(d.port).append(d.fingerprint).append(d.name);
                         ui(()->{
                             if(!list.isAttachedToWindow()||previous.equals(key.toString()))return;
                             previous=key.toString();list.removeAllViews();dropReady=!found.isEmpty();
@@ -134,7 +138,7 @@ public class MainActivity extends Activity {
                             }
                         });
                     }catch(Exception ignored){}finally{if(lock!=null&&lock.isHeld())lock.release();}
-                    list.postDelayed(this,4800);
+                    list.postDelayed(this,1600);
                 });
             }
         });
@@ -284,13 +288,13 @@ public class MainActivity extends Activity {
         File[] cached=getCacheDir().listFiles();
         if(cached!=null)for(File file:cached)if(file.getName().startsWith("clip-")&&file.lastModified()<System.currentTimeMillis()-3600000)file.delete();
         if(dark){setTheme(getResources().getIdentifier("AppDark","style",getPackageName()));BG=0xff12151b;PANEL=0xff1e222b;STROKE=0xff393f4b;MINT=0xffff9876;TEXT=0xfff4f6fa;MUTED=0xffb3bdcc;RED=0xffffa2a2;TINT=0xff492e27;GREEN=0xff8bc9a0;}
-        super.onCreate(state);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
+        super.onCreate(state);snippets.enable(prefs().getBoolean("clips",false));getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         if(Build.VERSION.SDK_INT>=29)getWindow().setNavigationBarContrastEnforced(false);
         restoreState();try{trustedStore=new TrustedDevices(trustedStoreDir());}catch(Exception ignored){trustedStore=null;}
         TransferService.stopCallback=()->{if(activeSend){paused=true;cancel.set(true);status("Pausing at verified checkpoint…");}if(receivingWanted)stopReceive();};
         try{ChunkPlan.useNative();plannerReady=true;}
         catch(Exception|LinkageError nativeFailure){try(InputStream in=getAssets().open("neardrop-core.wasm")){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[8192];for(int n;(n=in.read(b))>=0;)if(n>0)out.write(b,0,n);ChunkPlan.install(out.toByteArray());plannerReady=ChunkPlan.size(1)>0;}catch(Exception|LinkageError wasmFailure){plannerReady=false;}}
-        showHome();if(!plannerReady)error("The bundled Blood transfer planner could not start on this device.");else handleShare(getIntent());
+        showHome();checkOnLaunch();if(!plannerReady)error("The bundled Blood transfer planner could not start on this device.");else handleShare(getIntent());
     }
     private int primaryText(){return dark?0xff271609:Color.WHITE;}
     private int solid(){return dark?0xffff9876:0xffbc3913;}
@@ -351,6 +355,8 @@ public class MainActivity extends Activity {
     private TextView centered(String value,int size,int color,boolean bold){TextView t=text(value,size,color,bold);t.setGravity(Gravity.CENTER);return t;}
     private void layout(String page,String heading,String tagline){
         dropReady=false;endInvite();if(link!=null)stopLink();
+        if(page.equals("clips"))getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
         String previous=screen;screen=page;progressLabel=null;progressBar=null;statusText=null;cancelButton=null;retryButton=null;
         activeHeadline=null;activePercent=null;activeRate=null;activeTrack=null;totalLabel=null;timeLabel=null;secureLabel=null;fileRows=null;rowMeta.clear();rowIndicators.clear();
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(BG);
@@ -366,7 +372,7 @@ public class MainActivity extends Activity {
 
         }else{
             if(!nav)top.addView(iconButton("back",this::goHome,"Back"),new LinearLayout.LayoutParams(dp(48),dp(48)));
-            TextView label=text(heading,nav?27:21,TEXT,true);label.setMaxLines(2);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=dp(nav?0:8);top.addView(label,p);
+            TextView label=text(Navigation.label(heading),nav?27:21,TEXT,true);label.setAccessibilityHeading(true);label.setMaxLines(2);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-2,1);p.leftMargin=dp(nav?0:8);top.addView(label,p);
         }
         root.addView(top,new LinearLayout.LayoutParams(-1,-2));
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setClipToPadding(false);
@@ -376,7 +382,7 @@ public class MainActivity extends Activity {
         if(nav){
             View divider=new View(this);divider.setBackgroundColor(STROKE);root.addView(divider,new LinearLayout.LayoutParams(-1,dp(1)));
             LinearLayout bottom=horizontal();bottom.setBackgroundColor(PANEL);bottom.setPadding(dp(10),dp(6),dp(10),dp(10));
-            String[] labels={"Home","Transfers","Settings"},icons={"home","transfers","settings"},keys={"home","files","settings"};
+            String[] labels={Navigation.label("Home"),Navigation.label("Transfers"),Navigation.label("Settings")},icons={"home","transfers","settings"},keys={"home","files","settings"};
             for(int n=0;n<3;n++){final int index=n;boolean chosen=page.equals(keys[n]);LinearLayout tab=new LinearLayout(this);tab.setOrientation(1);tab.setGravity(Gravity.CENTER);tab.setPadding(dp(2),dp(4),dp(2),dp(4));tab.setMinimumHeight(dp(56));
                 LinearLayout capsule=horizontal();capsule.setGravity(Gravity.CENTER);if(chosen){
                     capsule.setBackground(bg(TINT,18,0));
@@ -427,8 +433,8 @@ public class MainActivity extends Activity {
         NearGraphic symbol=icon(glyph,primary?ink:accentText(),42,tile);
         symbol.setPadding(dp(9),dp(9),dp(9),dp(9));
         symbol.setBackground(bg(primary?(dark?0x16000000:0x30ffffff):TINT,21,0));
-        add(tile,text(title,22,ink,true),15);
-        tile.setContentDescription(title+" files");
+        add(tile,text(Navigation.label(title),22,ink,true),15);
+        tile.setContentDescription(Navigation.label(title+" files"));
         tile.setFocusable(true);
         tile.setEnabled(plannerReady);
         tile.setAlpha(plannerReady?1f:.45f);
@@ -437,6 +443,37 @@ public class MainActivity extends Activity {
         return tile;
     }
 
+    private void checkOnLaunch(){
+        long now=System.currentTimeMillis();
+        if(!prefs().getBoolean("updates",false)||now-prefs().getLong("checked",0)<86400000L)return;
+        prefs().edit().putLong("checked",now).apply();
+        new Thread(()->{
+            try{
+                UpdateManager.Release release=UpdateManager.checkStable("0.6.0","universal.apk");
+                if(release.isNewer)ui(()->{
+                    if(foreground&&!destroyed)Toast.makeText(this,"NearDrop "+release.version+" available in Settings",Toast.LENGTH_LONG).show();
+                });
+            }catch(IOException ignored){}
+        },"Check releases").start();
+    }
+    private void showClips(){
+        layout("clips","Clipboard history","Only synced text from this session. Pins keep items until you clear history or close the app.");
+        List<ClipHistory.Entry> entries=snippets.list();
+        entries.sort((x,y)->Boolean.compare(y.pinned(),x.pinned()));
+        if(entries.isEmpty())add(body,centered("No synced text yet",16,MUTED,false),20);
+        for(ClipHistory.Entry entry:entries){
+            LinearLayout c=card();
+            TextView item=text(snippets.read(entry),16,TEXT,false);item.setMaxLines(4);item.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            add(c,item,0);LinearLayout actions=horizontal();
+            MobileUi.pair(actions,button(entry.pinned()?"Unpin":"Pin",false,()->{snippets.pin(entry);showClips();}),
+                button("Copy",false,()->{
+                    getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NearDrop",snippets.read(entry)));
+                    Toast.makeText(this,"Copied",Toast.LENGTH_SHORT).show();
+                }));
+            add(c,actions,12);add(body,c,10);
+        }
+        if(!entries.isEmpty())add(body,button("Clear history",false,()->{snippets.clear();showClips();}),18);
+    }
     private void showHome(){
         draftText=null;
         layout("home","","");
@@ -452,12 +489,13 @@ public class MainActivity extends Activity {
         add(tools,option("Share text or link","copy",()->clipboardDialog(null)),0);
         divider(tools);
         add(tools,option("Linked clipboard","copy",this::clipboardMenu),0);
+        if(prefs().getBoolean("clips",false)){divider(tools);add(tools,option("Clipboard history","file",this::showClips),0);}
         add(body,tools,12);
         if(activeSend||!pending.isEmpty())
             add(body,option(activeSend?"View active transfer":"Resume transfer","transfers",this::showActive),12);
         LinearLayout header=horizontal();
-        header.addView(text("Nearby devices",19,TEXT,true),new LinearLayout.LayoutParams(0,-2,1));
-        TextView find=centered("Find devices",14,accentText(),true);
+        header.addView(text(Navigation.label("Nearby devices"),19,TEXT,true),new LinearLayout.LayoutParams(0,-2,1));
+        TextView find=centered(Navigation.label("Find devices"),14,accentText(),true);
         find.setMinHeight(dp(48));
         find.setFocusable(true);
         find.setBackground(ripple(BG,0,12));
@@ -501,6 +539,12 @@ public class MainActivity extends Activity {
         add(preferences,text("Off keeps sender QR pairing available. Nearby lists and code lookup require visibility.",13,MUTED,false),0);
         add(preferences,preference("previews","Send file previews",false),8);
         add(preferences,text("Includes thumbnails and text excerpts before acceptance.",13,MUTED,false),0);
+        Switch clips=preference("clips","Keep synced text",false);
+        clips.setOnCheckedChangeListener((v,on)->{
+            snippets.enable(on);prefs().edit().putBoolean("clips",on).apply();
+        });
+        add(preferences,clips,8);
+        add(preferences,text("Keep up to 12 items encrypted in memory. View on Home. Turning this off clears pins too.",13,MUTED,false),0);
         add(preferences,button("Match system theme",false,()->{if(!activeSend&&!receivingWanted){prefs().edit().remove("dark").apply();recreate();}}),8);
         add(body,preferences,16);
 
@@ -520,7 +564,9 @@ public class MainActivity extends Activity {
         divider(tools);
         add(tools,option("Check for updates","transfers",this::checkUpdates),0);
         add(body,tools,10);
-        add(body,centered("NearDrop 0.5.0  •  Update checks use GitHub",13,MUTED,false),18);
+        add(body,preference("updates","Check stable releases at startup",false),12);
+        add(body,text("Contacts GitHub at most once per day. Downloads require your approval.",13,MUTED,false),0);
+        add(body,centered("NearDrop 0.6.0  •  Update checks use GitHub",13,MUTED,false),18);
     }
     private void networkHelp(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text("No router? Set up a phone hotspot",18,TEXT,true),0);
@@ -952,6 +998,16 @@ public class MainActivity extends Activity {
     }
     private void startInvite(LinearLayout panel){
         List<InetAddress> addresses=localAddresses();
+        int generation=inviteEpoch;
+        panel.postDelayed(new Runnable(){
+            public void run(){
+                if(generation!=inviteEpoch||destroyed||!panel.isAttachedToWindow()||peer!=null||activeSend)return;
+                if(foreground&&(!addresses.equals(localAddresses())||invitation!=null&&!invitation.isActive())){
+                    endInvite();panel.removeAllViews();startInvite(panel);return;
+                }
+                panel.postDelayed(this,3000);
+            }
+        },3000);
         if(addresses.isEmpty()){
             add(panel,button("Connect to Wi-Fi",false,this::networkHelp),8);
             add(panel,button("Refresh",false,()->{if("active".equals(screen))showActive();else showSend();}),8);
@@ -1061,18 +1117,19 @@ public class MainActivity extends Activity {
             String previous="";
             public void run(){
                 if(!radar.isAttachedToWindow()||!receivingWanted)return;
+                if(!foreground){radar.postDelayed(this,2500);return;}
                 discoveryWork.submit(()->{
                     try{
                         List<Discovery.Nearby> found=Discovery.senders(1350);
                         StringBuilder key=new StringBuilder();
-                        for(Discovery.Nearby d:found)key.append(d.fingerprint);
+                        for(Discovery.Nearby d:found)key.append(d.host).append(d.port).append(d.name).append(d.fingerprint);
                         ui(()->{
                             if(!radar.isAttachedToWindow())return;
                             caption.setText(found.isEmpty()?"Open Send nearby or scan the sender’s QR.":"Tap a sender or scan their QR.");
                             if(!key.toString().equals(previous)){previous=key.toString();rings(radar,found,MainActivity.this::senderCode);}
                         });
                     }catch(Exception ignored){ui(()->caption.setText("Scan the sender’s QR to connect."));}
-                    radar.postDelayed(this,3500);
+                    radar.postDelayed(this,1500);
                 });
             }
         };
@@ -1251,17 +1308,25 @@ public class MainActivity extends Activity {
         add(body,button("Wi-Fi and hotspot settings",false,this::networkHelp),14);
         Pairing target=peer;ArrayList<InetAddress> ips=localAddresses();InetAddress selected=ips.isEmpty()?null:ips.get(0);long required=0;for(Staged item:pending)required+=item.length;
         final long bytes=required;discoveryWork.submit(()->{
-            String result=NetworkDiagnostics.inspect(receiveDir(),selected,bytes).summary();
+            NetworkDiagnostics.Report checks=NetworkDiagnostics.inspect(receiveDir(),selected,bytes);
+            String result=checks.summary();
             if(target!=null)result+="\n\n"+NetworkDiagnostics.probe(target);
             else result+="\n\nPair with a receiver to test the secure connection.";
-            final String info=result;ui(()->{if(screen.equals("diagnostics"))report.setText(info);});
+            final String info=result;ui(()->{if(screen.equals("diagnostics")&&c.isAttachedToWindow()){
+                report.setText(info);
+                add(c,button("Share private diagnostics",false,()->{
+                    Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,checks.export(true));
+                    startActivity(Intent.createChooser(send,"Share status without names or addresses"));
+                }),12);
+                add(c,text("Includes app version, platform, network status and free space only.",13,MUTED,false),6);
+            }});
         });
     }
     private void checkUpdates(){
         layout("updates","Check for updates","NearDrop contacts GitHub only during this requested check. No automatic installation.");
         TextView report=text("Checking published releases…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
         discoveryWork.submit(()->{try{
-            UpdateManager.Release release=UpdateManager.check("0.5.0","universal.apk");updateRelease=release;
+            UpdateManager.Release release=UpdateManager.check("0.6.0","universal.apk");updateRelease=release;
             ui(()->{if(!screen.equals("updates"))return;report.setText(release.isNewer?"New version "+release.version+(release.prerelease?" (test release)":"")+"\n\nSHA-256: "+release.sha256:"NearDrop is up to date with the latest release available.");
                 if(release.isNewer)add(c,button("Open release download",true,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(release.downloadUrl.toString())));}catch(Exception e){error("No browser can open the download.");}}),12);if(release.isNewer)add(c,button("Verify downloaded APK",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,VERIFY_APK);}),8);});
         }catch(Exception e){ui(()->{if(screen.equals("updates"))report.setText("Update check unavailable. Internet access is optional for NearDrop.\n"+safe(e));});}});
@@ -1461,7 +1526,7 @@ public class MainActivity extends Activity {
     private void error(String s){if(!destroyed)new AlertDialog.Builder(this).setTitle("NearDrop").setMessage(s).setPositiveButton("OK",null).show();}
     private void ui(Runnable r){runOnUiThread(()->{if(!destroyed)r.run();});}
     @Override public void onDestroy(){
-        destroyed=true;endInvite();cancel.set(true);receivingWanted=false;closeAdvertiser();releaseDiscoveryLock();if(approval!=null)approval.countDown();TransferService.stopCallback=null;TransferService.finish(this);
+        destroyed=true;snippets.enable(false);endInvite();cancel.set(true);receivingWanted=false;closeAdvertiser();releaseDiscoveryLock();if(approval!=null)approval.countDown();TransferService.stopCallback=null;TransferService.finish(this);
         TransferEngine.Receiver r=receiver;receiver=null;if(r!=null)try{r.close();}catch(Exception ignored){}
         sending.shutdownNow();receiverWork.shutdownNow();saving.shutdownNow();discoveryWork.shutdownNow();super.onDestroy();
     }

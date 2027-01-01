@@ -4,8 +4,7 @@ Caption "NearDrop Setup"
 OutFile "${INSTALLER_EXE}"
 InstallDir "$LOCALAPPDATA\Programs\NearDrop"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+SetCompressor /SOLID zlib
 ShowInstDetails show
 ShowUninstDetails show
 VIProductVersion "${PRODUCT_VERSION}.0"

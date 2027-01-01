@@ -29,6 +29,7 @@ public final class ClipLink {
         public static Item text(String text,String html){
             if(text==null||text.trim().isEmpty()||text.length()>65536||text.getBytes(StandardCharsets.UTF_8).length>65536)return null;
             String value=text.trim();
+            if(value.matches("(?is).*(?:[?&#](?:access_token|token|code|password|signature|sig|key|auth)=|https?://[^/\\s]+@|\\b(?:ND1|NDS1)\\|).*"))return null;
             if(value.matches("[0-9 -]{4,24}")||value.matches("(?is).*\\b(password|passcode|otp|verification code|private key|bearer|secret|api[_ -]?key)\\b.*")
                 ||value.matches("\\S+")&&value.length()>=8&&value.matches(".*[0-9].*")&&value.matches(".*[a-zA-Z].*")&&!value.matches("https?://.*"))return null;
             // Admit basic formatting only. Strip attributes, embeds and active content.
@@ -44,6 +45,8 @@ public final class ClipLink {
                     at=end+1;
                 }
                 safe=clean.toString();
+                // Never send hidden text from an alternate clipboard representation.
+                if(!safe.replaceAll("<[^>]*>","").trim().equals(value))safe="";
                 if(safe.getBytes(StandardCharsets.UTF_8).length>65536)safe="";
             }
             return new Item(text,safe,null);
@@ -52,7 +55,9 @@ public final class ClipLink {
     }
     private final Adapter adapter;
     public final AtomicBoolean stopped=new AtomicBoolean();
-    public ClipLink(Adapter adapter){this.adapter=adapter;}
+    private final ClipHistory history;
+    public ClipLink(Adapter adapter){this(adapter,null);}
+    public ClipLink(Adapter adapter,ClipHistory history){this.adapter=adapter;this.history=history;}
     public void stop(){stopped.set(true);}
     private static void bytes(DataOutputStream out,byte[] data)throws IOException{out.writeInt(data.length);out.write(data);}
     private static byte[] bytes(DataInputStream in,int max)throws IOException{
@@ -86,9 +91,11 @@ public final class ClipLink {
                 send(out,update);
                 if(leader)incoming=receive(in);
                 if(stopped.get())break;
+                if(history!=null&&update!=null)history.record(update);
                 if(update!=null||incoming!=null)last=System.nanoTime();
                 if(incoming!=null){
                     adapter.write(incoming);
+                    if(history!=null)history.record(incoming);
                     previous=adapter.read();
                 }
                 if(leader)Thread.sleep(850);

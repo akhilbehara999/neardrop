@@ -19,6 +19,13 @@ public final class NetworkDiagnostics{
         private Report(List<String> f,boolean local,boolean store,long bytes){
             findings=Collections.unmodifiableList(new ArrayList<>(f));localAddressReady=local;storageReady=store;usableBytes=bytes;
         }
+        /** Explicit allowlist. Do not include adapter names, addresses, paths or log messages. */
+        public String export(boolean android){
+            return "NearDrop 0.6.0 • "+(android?"Android":"Desktop")+
+                "\nLocal network ready: "+localAddressReady+
+                "\nStorage ready: "+storageReady+
+                "\nFree space: "+(usableBytes/(1024*1024*1024L))+" GiB";
+        }
         public String summary(){StringBuilder b=new StringBuilder();for(String line:findings){if(b.length()>0)b.append('\n');b.append(line);}return b.toString();}
     }
     public static Report inspect(File targetDir,InetAddress selected,long requiredBytes){

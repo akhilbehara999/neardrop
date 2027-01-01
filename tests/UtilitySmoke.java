@@ -118,6 +118,9 @@ public final class UtilitySmoke{
         String hash=TransferEngine.hex(TransferEngine.digest().digest(fileData));
         String url="https://github.com/akhilbehara999/neardrop/releases/download/v0.4.1/NearDrop-0.4.1-universal.apk";
         String valid=release("v0.4.1","universal.apk",hash,fileData.length,url,true);
+        rejects(()->UpdateManager.parseReleases("["+valid+"]","0.4.0","universal.apk",true),"stable checks skip preview releases");
+        String stable=release("v0.4.1","universal.apk",hash,fileData.length,url,false);
+        check(UpdateManager.parseReleases("["+stable+"]","0.4.0","universal.apk",true).isNewer,"stable release detected");
         UpdateManager.Release value=UpdateManager.parseReleases("["+valid+"]","0.4.0","universal.apk");
         check(value.isNewer&&value.prerelease&&value.version.equals("0.4.1")&&value.sha256.equals(hash),"metadata exact expected version/digest, preview flag");
         check(!UpdateManager.parseReleases("["+valid+"]","0.4.1","NearDrop-0.4.0-universal.apk").isNewer,"same version not newer");

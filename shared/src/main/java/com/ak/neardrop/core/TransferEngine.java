@@ -68,19 +68,31 @@ public final class TransferEngine {
     private static final String MAGIC="NEARDROP-1", BATCH_MAGIC="NEARDROP-BATCH-1", GRANTED_MAGIC="NEARDROP-GRANTED-1";
     private static final int MAX_BATCH=100,MAX_GRANTS=128,MAX_STREAMS=3;
     private static final long LARGE=16L*1024*1024;
-    private static final byte REJECT=0,READY=1,ALREADY=2,OK=3,ERROR=4,SKIPPED=5;
+    private static final byte REJECT=0,READY=1,ALREADY=2,OK=3,ERROR=4,SKIPPED=5,LOW_SPACE=6;
     private static final int TIMEOUT=120000;
     private static final long MAX_FILE=1L<<40; // 1 TiB bounded protocol
     private static final int MAX_CHUNK=4*1024*1024;
     private static final int BUFFER=128*1024;
     private static final long PAIR_TTL=60*60*1000L;
     private static final int MAX_ACCEPTED=1024;
+    static boolean fits(long bytes,long free){
+        return bytes>=0&&free>=8L*1024*1024&&bytes<=free-8L*1024*1024;
+    }
+    private static int response(DataInputStream in)throws IOException{
+        int code=in.readUnsignedByte();
+        if(code==LOW_SPACE)throw new IOException("Receiver storage is low. Free space there and retry.");
+        return code;
+    }
     private TransferEngine(){}
-    static String hex(byte[] b){StringBuilder s=new StringBuilder(b.length*2);for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
+    static String hex(byte[] b){
+        char[] result=new char[b.length*2];int i=0;
+        for(byte x:b){result[i++]=Character.forDigit((x&255)>>>4,16);result[i++]=Character.forDigit(x&15,16);}
+        return new String(result);
+    }
     static byte[] unhex(String s){if(!Pairing.hex64(s))throw new IllegalArgumentException("Invalid digest");byte[] a=new byte[32];for(int i=0;i<32;i++)a[i]=(byte)Integer.parseInt(s.substring(i*2,i*2+2),16);return a;}
     static MessageDigest digest(){try{return MessageDigest.getInstance("SHA-256");}catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}}
     static byte[] fileHash(File f,AtomicBoolean cancelled)throws IOException {
-        MessageDigest md=digest();byte[] b=new byte[BUFFER];try(InputStream in=new BufferedInputStream(new FileInputStream(f),BUFFER)){for(int n;(n=in.read(b))!=-1;){checkCancelled(cancelled);md.update(b,0,n);}}return md.digest();
+        MessageDigest md=digest();byte[] b=new byte[(int)Math.min(BUFFER,Math.max(1,f.length()))];try(InputStream in=new FileInputStream(f)){for(int n;(n=in.read(b))!=-1;){checkCancelled(cancelled);md.update(b,0,n);}}return md.digest();
     }
     static String safeName(String name){
         if(name==null||name.length()<1||name.length()>180||name.equals(".")||name.equals("..")||
@@ -140,7 +152,7 @@ public final class TransferEngine {
         private final Listener listener;
         private final File dir;
         private final ResumeStore store;
-        private final long expires=System.currentTimeMillis()+PAIR_TTL;
+        private final long expires=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(PAIR_TTL);
         private final ConcurrentMap<String,ResumeStore.State> known=new ConcurrentHashMap<>();
         private final Set<String> legacyApproved=ConcurrentHashMap.newKeySet();
         private final ConcurrentMap<String,Grant> grants=new ConcurrentHashMap<>();
@@ -170,7 +182,7 @@ public final class TransferEngine {
         public boolean awaitClosed(long timeoutMillis)throws InterruptedException{thread.join(Math.max(1,timeoutMillis));return !thread.isAlive();}
         private void loop(){
             try{
-                while(!closing&&System.currentTimeMillis()<expires){
+                while(!closing&&System.nanoTime()-expires<0){
                     try{
                         SSLSocket socket=(SSLSocket)server.accept();active.add(socket);
                         if(closing){active.remove(socket);socket.close();break;}
@@ -189,13 +201,13 @@ public final class TransferEngine {
         }
         private void serve(SSLSocket socket){
             try(SSLSocket s=socket){
-                if(closing)return;s.setSoTimeout(TIMEOUT);s.setTcpNoDelay(true);TlsIdentity.tlsOnly(s);s.startHandshake();handle(s);
+                if(closing)return;s.setSoTimeout(15000);s.setTcpNoDelay(true);TlsIdentity.tlsOnly(s);s.startHandshake();handle(s);
             }catch(IOException|RuntimeException e){if(!closing)listener.status("Connection ended. Retry the same file to resume if needed.");}
             finally{active.remove(socket);}
         }
         private static void answer(DataOutputStream out,int code)throws IOException{out.writeByte(code);out.flush();}
         private boolean authenticated(DataInputStream in)throws IOException{
-            String secret=in.readUTF();return Pairing.hex64(secret)&&MessageDigest.isEqual(unhex(pairing.token),unhex(secret))&&!closing&&System.currentTimeMillis()<expires;
+            String secret=in.readUTF();return Pairing.hex64(secret)&&MessageDigest.isEqual(unhex(pairing.token),unhex(secret))&&!closing&&System.nanoTime()-expires<0;
         }
         private final AtomicBoolean clipBusy=new AtomicBoolean();
         private void handle(SSLSocket socket)throws IOException{
@@ -209,13 +221,14 @@ public final class TransferEngine {
                     if(link==null||closing){if(link!=null)link.finish();answer(out,REJECT);return;}
                     try{answer(out,OK);socket.setSoTimeout(15000);}
                     catch(IOException e){link.finish();throw e;}
-                    link.run(in,out,false);
+                    try{link.run(in,out,false);}catch(IOException ended){if(!closing)listener.status("Clipboard disconnected.");}
                 }finally{clipBusy.set(false);}
                 return;
             }
             if(CLIP.equals(protocol)){
                 if(!authenticated(in)||!clipBusy.compareAndSet(false,true)){answer(out,REJECT);return;}
                 try{
+                    socket.setSoTimeout(TIMEOUT);
                     String offer=in.readBoolean()?readClip(in):null;
                     String result=listener.clipboard(socket.getInetAddress().getHostAddress(),offer);
                     if(closing||result==null){answer(out,REJECT);return;}
@@ -229,6 +242,7 @@ public final class TransferEngine {
             boolean v4=PREVIEW.equals(protocol)||V4_BATCH.equals(protocol)||V4_GRANTED.equals(protocol);
             if(!v4&&!MAGIC.equals(protocol)&&!BATCH_MAGIC.equals(protocol)&&!GRANTED_MAGIC.equals(protocol)){answer(out,REJECT);return;}
             if(!authenticated(in)){answer(out,REJECT);return;}
+            socket.setSoTimeout(TIMEOUT);
             if(BATCH_MAGIC.equals(protocol)||V4_BATCH.equals(protocol)||PREVIEW.equals(protocol)){approveBatch(in,out,v4,PREVIEW.equals(protocol));return;}
             String grant=GRANTED_MAGIC.equals(protocol)||V4_GRANTED.equals(protocol)?in.readUTF():null;final Manifest m;
             try{m=Manifest.read(in,v4);}catch(RuntimeException e){answer(out,REJECT);return;}
@@ -248,6 +262,7 @@ public final class TransferEngine {
         }
         private void approveBatch(DataInputStream in,DataOutputStream out,boolean v4,boolean previews)throws IOException{
             int count=in.readInt();if(count<1||count>MAX_BATCH){answer(out,REJECT);return;}
+            long needed=0;
             ArrayList<Offer> offers=new ArrayList<>(count);Set<String> ids=new HashSet<>(),names=new HashSet<>();
             try{for(int i=0;i<count;i++){
                 Manifest m=Manifest.read(in,v4);if(!ids.add(m.id))throw new IllegalArgumentException("Duplicate manifest");TransferPaths.addUnique(names,m.name);byte[] thumbnail=null;
@@ -258,9 +273,17 @@ public final class TransferEngine {
                         thumbnail=new byte[len];in.readFully(thumbnail);
                     }
                 }
+                // Estimate only. Revalidate the journal and actual allocation after consent.
+                File target=TransferPaths.destination(dir,m.name,false);
+                if(!TransferPaths.regular(target)||target.length()!=m.size)
+                    needed+=Math.max(0,m.size-store.partialBytes(m.id));
                 offers.add(new Offer(m,thumbnail));
             }}catch(RuntimeException e){answer(out,REJECT);return;}
             synchronized(consentLock){
+                if(!fits(needed,dir.getUsableSpace())){
+                    listener.status("Low storage. Free space and retry this batch.");
+                    answer(out,LOW_SPACE);return;
+                }
                 if(grants.size()>=MAX_GRANTS||closing||!listener.acceptBatch(Collections.unmodifiableList(offers))||closing){answer(out,REJECT);return;}
                 byte[] key=new byte[32];new SecureRandom().nextBytes(key);String grant=hex(key);grants.put(grant,new Grant(Collections.unmodifiableSet(ids),v4));
                 out.writeByte(READY);out.writeUTF(grant);out.flush();
@@ -272,6 +295,9 @@ public final class TransferEngine {
                 synchronized(known){
                     p=known.get(m.id);
                     if(p==null){
+                        if(known.size()>=MAX_ACCEPTED){
+                            for(ResumeStore.State old:known.values())if(old.completed!=null)known.remove(old.id,old);
+                        }
                         if(known.size()>=MAX_ACCEPTED){answer(out,REJECT);return;}
                         try{p=store.load(m.id,m.name,m.size,m.chunk,m.hash);}catch(IOException e){answer(out,REJECT);throw e;}
                         known.put(m.id,p);
@@ -299,11 +325,13 @@ public final class TransferEngine {
                     if(closing){answer(out,REJECT);return;}
                     if(policy==DuplicatePolicy.SKIP){answer(out,SKIPPED);listener.skipped(m.name,m.size);return;}
                 }
-                if(m.size-p.verified>dir.getUsableSpace()){answer(out,REJECT);return;}
+                if(!fits(m.size-p.verified,dir.getUsableSpace())){
+                    listener.status("Low storage. Free space and retry to resume.");answer(out,LOW_SPACE);return;
+                }
                 out.writeByte(READY);out.writeLong(p.verified);out.flush();listener.progress(m.name,p.verified,m.size);
                 try(RandomAccessFile f=store.open(p.part);RandomAccessFile hashes=store.open(p.journal)){
                     if(f.length()!=p.verified||hashes.length()!=ChunkPlan.count(p.verified,m.chunk)*32L)throw new IOException("Resume files changed");
-                    f.seek(p.verified);hashes.seek(hashes.length());byte[] b=new byte[m.chunk],actual=new byte[32];
+                    f.seek(p.verified);hashes.seek(hashes.length());byte[] b=new byte[(int)Math.min(m.chunk,m.size)],actual=new byte[32];
                     // Batch durable writes, but commit pending hashes on pause or disconnect.
                     ByteArrayOutputStream journal=new ByteArrayOutputStream();
                     long checkpoint=p.verified;
@@ -314,6 +342,10 @@ public final class TransferEngine {
                         if(offset!=p.verified||n!=ChunkPlan.length(m.size,m.chunk,offset)||n<=0||n>b.length)throw new IOException("Invalid chunk");
                         in.readFully(actual);in.readFully(b,0,n);md.update(b,0,n);
                         if(!MessageDigest.isEqual(actual,md.digest()))throw new IOException("Chunk hash mismatch");
+                        if(p.verified==checkpoint&&!fits(Math.min(m.size-p.verified,8L*1024*1024),dir.getUsableSpace())){
+                            listener.status("Low storage. Free space and resume the transfer.");
+                            answer(out,LOW_SPACE);return;
+                        }
                         f.write(b,0,n);
                         journal.write(actual);p.verified+=n;
                         if(p.verified-checkpoint>=8L*1024*1024){
@@ -400,14 +432,14 @@ public final class TransferEngine {
         connect(pairing,cancelled,(in,out)->{
             out.writeUTF(grant==null?MAGIC:v4?V4_GRANTED:GRANTED_MAGIC);out.writeUTF(pairing.token);if(grant!=null)out.writeUTF(grant);
             m.write(out);out.flush();listener.status("Waiting for receiver: "+m.name+"…");
-            int answer=in.readUnsignedByte();
+            int answer=response(in);
             if(answer==SKIPPED&&v4){listener.skipped(m.name,m.size);return null;}
             if(answer==ALREADY){listener.progress(m.name,m.size,m.size);listener.completed(m.name,p.source.file);return null;}
             if(answer!=READY)throw new IOException("Receiver rejected the file or pairing expired");
             long offset=in.readLong();if(!ChunkPlan.validOffset(m.size,m.chunk,offset))throw new IOException("Invalid resume offset");
             listener.status(offset>0?"Resuming "+m.name:"Sending "+m.name);listener.progress(m.name,offset,m.size);
             try(RandomAccessFile f=new RandomAccessFile(p.source.file,"r")){
-                f.seek(offset);byte[] b=new byte[m.chunk];MessageDigest md=digest();
+                f.seek(offset);byte[] b=new byte[(int)Math.min(m.chunk,m.size)];MessageDigest md=digest();
                 while(offset<m.size){
                     checkCancelled(cancelled);int n=ChunkPlan.length(m.size,m.chunk,offset);f.readFully(b,0,n);md.update(b,0,n);
                     out.writeLong(offset);out.writeInt(n);out.write(md.digest());
@@ -417,7 +449,7 @@ public final class TransferEngine {
                 }
             }
             out.flush();checkCancelled(cancelled);
-            if(in.readUnsignedByte()!=OK)throw new IOException("Receiver could not verify file");
+            if(response(in)!=OK)throw new IOException("Receiver could not verify file");
             listener.completed(m.name,p.source.file);return null;
         });
     }
@@ -453,7 +485,7 @@ public final class TransferEngine {
                 }
             }
             out.flush();listener.status("Waiting for approval of "+prepared.size()+" files…");
-            if(in.readUnsignedByte()!=READY)throw new IOException("Batch rejected or unsupported; update receiver or request approval");
+            if(response(in)!=READY)throw new IOException("Batch rejected or unsupported; update receiver or request approval");
             String g=in.readUTF();if(!Pairing.hex64(g))throw new IOException("Invalid batch grant");return g;
         });
         long largeCount=prepared.stream().filter(p->p.manifest.size>=LARGE).count();

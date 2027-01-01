@@ -1,0 +1,44 @@
+name: Verify NearDrop
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore pinned dependencies
+        run: |
+          bash fetch-deps.sh
+          mkdir -p tools/desktop
+          curl -fsSL --retry 3 https://repo.maven.apache.org/maven2/com/formdev/flatlaf/3.6.2/flatlaf-3.6.2.jar -o tools/desktop/flatlaf-3.6.2.jar
+          sha256sum -c desktop/flatlaf.sha256
+      - name: Verify native and Wasm planners
+        run: bash shared/native/test-wasm-compat.sh
+      - name: Compile desktop and run host regression tests
+        run: bash tests/regression.sh
+      - name: Build and verify disposable Android previews
+        env:
+          NEARDROP_USE_PREBUILT: '1'
+          NEARDROP_PREVIEW: '1'
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          mkdir -p tools/android
+          ln -s "$ANDROID_HOME/build-tools/35.0.0" tools/android/android-15
+          ln -s "$ANDROID_HOME/platforms/android-35" tools/android/android-35
+          export NEARDROP_SIGNING_KEY="$RUNNER_TEMP/check.jks"
+          export NEARDROP_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          export NEARDROP_KEY_PASSWORD="$NEARDROP_KEYSTORE_PASSWORD"
+          keytool -genkeypair -alias neardrop -keystore "$NEARDROP_SIGNING_KEY" -storepass:env NEARDROP_KEYSTORE_PASSWORD -keypass:env NEARDROP_KEY_PASSWORD -keyalg RSA -keysize 3072 -validity 2 -dname 'CN=NearDrop CI'
+          export NEARDROP_EXPECTED_CERT_SHA256=$(keytool -exportcert -alias neardrop -keystore "$NEARDROP_SIGNING_KEY" -storepass:env NEARDROP_KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)
+          bash android/build.sh
+          bash android/verify-release.sh
+      - name: Exercise Android layouts with Robolectric
+        run: bash android/ui-tests/run.sh

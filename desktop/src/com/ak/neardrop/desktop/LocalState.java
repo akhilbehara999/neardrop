@@ -25,6 +25,8 @@ final class LocalState {
     final File path;
     final List<Entry> queue=new ArrayList<>();
     final List<Receipt> history=new ArrayList<>();
+    boolean clips,updates;
+    long checked;
     boolean dark=false,parallel=true,visible=true,previews=false,follow=true;
     File destination;
     String warning="";
@@ -48,6 +50,9 @@ final class LocalState {
         s.parallel=Boolean.parseBoolean(p.getProperty("parallel","true"));
         s.visible=Boolean.parseBoolean(p.getProperty("visible","true"));
         s.previews=Boolean.parseBoolean(p.getProperty("previews","false"));
+        s.clips=Boolean.parseBoolean(p.getProperty("clips","false"));
+        s.updates=Boolean.parseBoolean(p.getProperty("updates","false"));
+        try{s.checked=Long.parseLong(p.getProperty("checked","0"));}catch(NumberFormatException ignored){}
         s.follow=Boolean.parseBoolean(p.getProperty("follow","false"));
         String dest=p.getProperty("destination","");if(!dest.isEmpty())s.destination=new File(dest);
         for(int i=0;i<count(p,"queue.count",MAX_QUEUE);i++){
@@ -85,6 +90,9 @@ final class LocalState {
         Properties p=new Properties();p.setProperty("dark",Boolean.toString(dark));p.setProperty("parallel",Boolean.toString(parallel));
         p.setProperty("visible",Boolean.toString(visible));
         p.setProperty("previews",Boolean.toString(previews));
+        p.setProperty("clips",Boolean.toString(clips));
+        p.setProperty("updates",Boolean.toString(updates));
+        p.setProperty("checked",Long.toString(checked));
         p.setProperty("follow",Boolean.toString(follow));
         if(destination!=null)p.setProperty("destination",destination.getAbsolutePath());
         p.setProperty("queue.count",Integer.toString(queue.size()));

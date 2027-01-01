@@ -1,7 +1,9 @@
 package com.ak.neardrop.desktop;
 
 import com.ak.neardrop.core.Pairing;
+import com.ak.neardrop.core.Navigation;
 import com.ak.neardrop.core.ClipLink;
+import com.ak.neardrop.core.ClipHistory;
 import com.ak.neardrop.core.Previews;
 import com.ak.neardrop.core.TransferEngine;
 import com.ak.neardrop.core.Discovery;
@@ -29,6 +31,7 @@ public final class NearDrop {
     private static Color INK = Design.INK, MUTED = Design.MUTED,
         PAPER = Design.CREAM, WHITE = Design.WHITE, MINT = Design.TEAL,
         LIGHT = Design.MINT;
+    private final ClipHistory snippets=new ClipHistory();
     private volatile ClipLink live;
     private final JButton disconnect=Design.button("Stop sync","close",false);
     private final JPanel targets=Design.stack();
@@ -36,7 +39,7 @@ public final class NearDrop {
     private TrayIcon tray;
     private boolean searching;
     private String nearbyKey="";
-    private final javax.swing.Timer discoverTimer=new javax.swing.Timer(5500,e->loadTargets());
+    private final javax.swing.Timer discoverTimer=new javax.swing.Timer(2600,e->loadTargets());
     private void stopLink(){
         ClipLink current=live;live=null;
         if(current!=null)current.stop();
@@ -49,7 +52,7 @@ public final class NearDrop {
         final ClipLink[] ref=new ClipLink[1];
         ref[0]=new ClipLink(new DesktopClipboard(()->{
             if(live==ref[0]){stopLink();status.setText("Clipboard sync ended.");}
-        }));
+        }),snippets);
         live=ref[0];disconnect.setVisible(true);status.setText("Clipboard sync • "+host);
         return live;
     }
@@ -66,12 +69,20 @@ public final class NearDrop {
     }
     private void loadTargets(){
         if(searching||sending!=null||receiveActive||!targets.isShowing())return;
+        if(!pairingInProgress&&recipients.isEmpty()){
+            NetworkChoice current=(NetworkChoice)addresses.getSelectedItem();
+            try{
+                if(current==null||NetworkInterface.getByInetAddress(current.address)==null){
+                    endInvite();refreshAddresses();startInvite();
+                }else if(invite!=null&&!invite.isActive())startInvite();
+            }catch(SocketException ignored){}
+        }
         searching=true;
         new Thread(()->{
             try{
                 List<Discovery.Nearby> devices=Discovery.scan(1150);
                 onUi(()->{
-                    String key=devices.stream().map(d->d.host+d.name+d.fingerprint).collect(java.util.stream.Collectors.joining());
+                    String key=devices.stream().map(d->d.host+d.port+d.name+d.fingerprint).collect(java.util.stream.Collectors.joining());
                     if(nearbyKey.equals(key))return;
                     nearbyKey=key;targets.removeAll();
                     for(Discovery.Nearby d:devices){
@@ -240,10 +251,10 @@ public final class NearDrop {
     private boolean busyReceiver;
     private boolean receiveActive;
     private NearDrop(boolean preview,LocalState state) {
-        this.state=state;
+        this.state=state;snippets.enable(state.clips);
         stateRoot=state.path==null?new File(System.getProperty("java.io.tmpdir"),"neardrop-preview-"+UUID.randomUUID()):state.path.getParentFile();
         TrustedDevices loaded=null;try{loaded=new TrustedDevices(new File(stateRoot,"trusted"));}catch(IOException ex){/* No saved-device trust when storage is unavailable. */}trusted=loaded;
-        frame=preview?null:new JFrame("NearDrop v0.5.0");
+        frame=preview?null:new JFrame("NearDrop v0.6.0");
         if(state.destination!=null&&state.destination.isDirectory()&&state.destination.canWrite())directory=state.destination;
         for(LocalState.Entry e:state.queue){
             if(files.stream().noneMatch(f->queueEntries.get(f).name.equalsIgnoreCase(e.name))){files.add(e.file);queueEntries.put(e.file,e);}
@@ -265,8 +276,14 @@ public final class NearDrop {
         JPanel sidebar=Design.stack();sidebar.setOpaque(true);sidebar.setBackground(WHITE);
         JLabel brand=new JLabel("NearDrop",new Design.Symbol("brand",MINT,40),SwingConstants.LEFT);brand.setFont(Design.font(21,true));brand.setForeground(INK);brand.setIconTextGap(12);sidebar.add(brand);sidebar.add(Box.createVerticalStrut(30));
         String[][] nav={{"Home","home"},{"Send","send"},{"Receive","receive"},{"Transfers","transfer"},{"Settings","settings"}};
-        for(String[] n:nav){JButton btn=Design.nav(n[0],n[1]);String name=n[0].toLowerCase(Locale.ROOT);navItems.put(name,btn);btn.addActionListener(e->go(name));sidebar.add(btn);sidebar.add(Box.createVerticalStrut(4));}
-        sidebar.add(Box.createVerticalGlue());JSeparator sep=new JSeparator();sep.setMaximumSize(new Dimension(Integer.MAX_VALUE,1));sidebar.add(sep);sidebar.add(Box.createVerticalStrut(14));sidebar.add(networkStatus);JLabel version=label("Offline sharing  ·  v0.5.0",12,false);
+        for(String[] n:nav){JButton btn=Design.nav(Navigation.label(n[0]),n[1]);String name=n[0].toLowerCase(Locale.ROOT);navItems.put(name,btn);
+            int shortcut=navItems.size();
+            btn.setToolTipText(btn.getText()+"  •  Ctrl+"+shortcut);
+            btn.getAccessibleContext().setAccessibleName(btn.getText());
+            main.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(KeyEvent.VK_0+shortcut,InputEvent.CTRL_DOWN_MASK),name);
+            main.getActionMap().put(name,new AbstractAction(){public void actionPerformed(ActionEvent e){btn.doClick(0);}});
+            btn.addActionListener(e->go(name));sidebar.add(btn);sidebar.add(Box.createVerticalStrut(4));}
+        sidebar.add(Box.createVerticalGlue());JSeparator sep=new JSeparator();sep.setMaximumSize(new Dimension(Integer.MAX_VALUE,1));sidebar.add(sep);sidebar.add(Box.createVerticalStrut(14));sidebar.add(networkStatus);JLabel version=label("Offline sharing  ·  v0.6.0",12,false);
         sidebar.add(version);
         main.setLayout(new BorderLayout(){
             private Boolean compact;
@@ -318,7 +335,7 @@ public final class NearDrop {
         directoryLabel.setText(directory.getAbsolutePath());settingsFolder.setText(directory.getAbsolutePath());
         receivingButtons(false);
         cancel.setText("Pause");cancel.addActionListener(e -> { if (sending != null) { sending.set(true); status.setText("Pausing securely…"); } });
-        if(frame!=null){frame.setVisible(true);integrate();cleanCache();}
+        if(frame!=null){frame.setVisible(true);integrate();cleanCache();checkOnLaunch();}
     }
     private final JLabel senderPin=label("",26,true);
     private final JPanel radarHost=Design.stack();
@@ -326,7 +343,7 @@ public final class NearDrop {
     private volatile int generation;
     private boolean scanning;
     private String lastRadar="";
-    private final javax.swing.Timer scanTimer=new javax.swing.Timer(4500,e->scanSenders());
+    private final javax.swing.Timer scanTimer=new javax.swing.Timer(2700,e->scanSenders());
     private void endInvite(){
         generation++;
         if(invite!=null)invite.close();
@@ -376,7 +393,7 @@ public final class NearDrop {
                 List<Discovery.Nearby> devices=Discovery.senders(1300);
                 onUi(()->{
                     if(!receiveActive)return;
-                    String snapshot=devices.stream().map(d->d.host+d.fingerprint+d.name).sorted().collect(java.util.stream.Collectors.joining());
+                    String snapshot=devices.stream().map(d->d.host+d.port+d.fingerprint+d.name).sorted().collect(java.util.stream.Collectors.joining());
                     if(snapshot.equals(lastRadar))return;
                     lastRadar=snapshot;
                     populateRings(radarHost,devices,d->{
@@ -615,9 +632,20 @@ public final class NearDrop {
         JButton manage=Design.button("Trusted devices","settings",false);
         manage.addActionListener(e->manageTrusted());
         list.add(setting("Pairing",label("Review or forget saved receivers.",14,false),manage));
+        JCheckBox clips=new JCheckBox("Keep synced text",state.clips);
+        JButton history=Design.button("View history","file",false);
+        history.setEnabled(state.clips);history.addActionListener(e->showClips());
+        clips.addActionListener(e->{
+            state.clips=clips.isSelected();snippets.enable(state.clips);
+            history.setEnabled(state.clips);persistState();
+        });
+        list.add(setting("Clipboard",label("Up to 12 encrypted text items in memory until exit.",14,false),row(clips,history)));
+        JCheckBox updates=new JCheckBox("Check on launch",state.updates);
+        updates.addActionListener(e->{state.updates=updates.isSelected();persistState();});
+        list.add(setting("Stable releases",label("Contact GitHub at most once a day. Downloads need approval.",14,false),updates));
         JButton update=Design.button("Check for updates","transfer",false);
         update.addActionListener(e->checkUpdates());
-        list.add(setting("NearDrop 0.5.0",label("Checking GitHub requires internet access.",14,false),update));
+        list.add(setting("NearDrop 0.6.0",label("Checking GitHub requires internet access.",14,false),update));
         p.add(list);
         return p;
     }
@@ -648,16 +676,63 @@ public final class NearDrop {
     }
     private void diagnostics(){
         NetworkChoice n=(NetworkChoice)addresses.getSelectedItem();
-        long bytes=files.stream().mapToLong(File::length).sum();String report=com.ak.neardrop.core.NetworkDiagnostics.inspect(directory,n==null?null:n.address,bytes).summary();
+        long bytes=files.stream().mapToLong(File::length).sum();var checks=com.ak.neardrop.core.NetworkDiagnostics.inspect(directory,n==null?null:n.address,bytes);String report=checks.summary();
         Pairing p=recipients.isEmpty()?null:recipients.values().iterator().next();
-        int option=JOptionPane.showOptionDialog(frame,report,"Local connection checks",JOptionPane.DEFAULT_OPTION,JOptionPane.INFORMATION_MESSAGE,null,new String[]{"Test paired receiver","Close"},"Close");
+        int option=JOptionPane.showOptionDialog(frame,report,"Local connection checks",JOptionPane.DEFAULT_OPTION,JOptionPane.INFORMATION_MESSAGE,null,new String[]{"Test paired receiver","Copy redacted report","Close"},"Close");
+        if(option==1){
+            try{
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(checks.export(false)),null);
+                status.setText("Copied status without names, addresses or file paths.");
+            }catch(IllegalStateException e){error("Clipboard busy. Try again.");}
+        }
+        if(option==0&&p==null)status.setText("Pair a receiver before testing its connection.");
         if(option==0&&p!=null)new Thread(()->{String result=com.ak.neardrop.core.NetworkDiagnostics.probe(p);onUi(()->JOptionPane.showMessageDialog(frame,result,"Connection check",JOptionPane.INFORMATION_MESSAGE));},"neardrop-diagnostics").start();
+    }
+    private void checkOnLaunch(){
+        long now=System.currentTimeMillis();
+        if(!state.updates||now-state.checked<86400000L)return;
+        state.checked=now;persistState();
+        new Thread(()->{
+            try{
+                var release=com.ak.neardrop.core.UpdateManager.checkStable("0.6.0","Windows-x64-Setup.exe");
+                if(release.isNewer)onUi(()->{
+                    if(sending==null&&!receiveActive)status.setText("NearDrop "+release.version+" available in Settings");
+                });
+            }catch(IOException ignored){}
+        },"Stable release check").start();
+    }
+    private void showClips(){
+        if(live!=null){error("Disconnect clipboard sync before browsing history.");return;}
+        while(state.clips){
+            List<ClipHistory.Entry> items=snippets.list();
+            if(items.isEmpty()){JOptionPane.showMessageDialog(frame,"No synced text in this session.");return;}
+            items.sort((x,y)->Boolean.compare(y.pinned(),x.pinned()));
+            String[] labels=new String[items.size()];
+            for(int i=0;i<labels.length;i++){
+                var entry=items.get(i);
+                String text=snippets.read(entry).replaceAll("[\r\n]+"," ");
+                labels[i]=(entry.pinned()?"★  ":"   ")+text.substring(0,Math.min(72,text.length()));
+            }
+            JList<String> list=new JList<>(labels);list.setSelectedIndex(0);list.setFixedCellHeight(36);
+            list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+            JScrollPane scroller=new JScrollPane(list);scroller.setPreferredSize(new Dimension(460,240));
+            int action=JOptionPane.showOptionDialog(frame,scroller,"Clipboard history • cleared on exit",JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE,null,new String[]{"Copy","Pin / unpin","Clear all","Close"},"Close");
+            if(action==2){snippets.clear();return;}
+            if(list.getSelectedIndex()<0||action<0||action>=3)return;
+            var entry=items.get(list.getSelectedIndex());
+            if(action==1){snippets.pin(entry);continue;}
+            if(live!=null){error("Disconnect clipboard sync first.");return;}
+            try{Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(snippets.read(entry)),null);}
+            catch(IllegalStateException e){error("Clipboard busy. Try again.");}
+            return;
+        }
     }
     private void checkUpdates(){
         if(JOptionPane.showConfirmDialog(frame,"Connect to GitHub to check for a newer NearDrop release? This is optional; file sharing works offline.","Check for updates",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
         status.setText("Checking GitHub release metadata…");
         new Thread(()->{try{
-            com.ak.neardrop.core.UpdateManager.Release r=com.ak.neardrop.core.UpdateManager.check("0.5.0","Windows-x64-Setup.exe");
+            com.ak.neardrop.core.UpdateManager.Release r=com.ak.neardrop.core.UpdateManager.check("0.6.0","Windows-x64-Setup.exe");
             onUi(()->{status.setText("Update check complete");if(!r.isNewer){JOptionPane.showMessageDialog(frame,"No newer compatible release found.","Updates",JOptionPane.INFORMATION_MESSAGE);return;}
                 if(JOptionPane.showConfirmDialog(frame,"Version "+r.version+(r.prerelease?" (preview)":"")+"\n"+formatBytes(r.sizeBytes)+"\nDownload and verify the release? It will not install automatically.","Updates",JOptionPane.YES_NO_OPTION)!=JOptionPane.YES_OPTION)return;
                 AtomicBoolean cancelled=new AtomicBoolean();JDialog dlg=new JDialog(frame,"Verifying update",false);dlg.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);JButton cancelDownload=Design.button("Cancel","close",false);cancelDownload.addActionListener(e->{cancelled.set(true);dlg.dispose();});JPanel panel=Design.stack();panel.add(label("Downloading and checking SHA-256…",15,true));panel.add(cancelDownload);dlg.setContentPane(panel);dlg.pack();dlg.setLocationRelativeTo(frame);dlg.setVisible(true);

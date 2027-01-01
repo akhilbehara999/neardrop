@@ -10,8 +10,7 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.HttpsURLConnection;
 
-/** User-triggered GitHub release check. No telemetry/authentication, no background
- * networking, installer execution, or automatic download. Only exact public repository
+/** Explicit or opt-in startup release checks. No telemetry, installer execution or automatic download. Only exact public repository
  * release assets with an API-provided SHA-256 digest are eligible. Preview releases
  * are labeled explicitly. HTTPS/platform trust + repository digest verifies integrity,
  * not an independent publisher signature. Android/Windows enforce installer signing.
@@ -37,6 +36,12 @@ public final class UpdateManager {
      * tags vX.Y.Z are eligible (preview status comes from the release's flag).
      */
     public static Release check(String installedVersion,String assetName)throws IOException{
+        return check(installedVersion,assetName,false);
+    }
+    public static Release checkStable(String installedVersion,String assetName)throws IOException{
+        return check(installedVersion,assetName,true);
+    }
+    private static Release check(String installedVersion,String assetName,boolean stableOnly)throws IOException{
         String installed=normalizeVersion(installedVersion);
         String suffix=normalizeSuffix(assetName);
         HttpsURLConnection conn=open(new URL(API));
@@ -58,10 +63,13 @@ public final class UpdateManager {
             try{json=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(output.toByteArray())).toString();}
             catch(CharacterCodingException e){throw new IOException("Malformed release metadata",e);}
-            return parseReleases(json,installed,suffix);
+            return parseReleases(json,installed,suffix,stableOnly);
         }finally{conn.disconnect();}
     }
     static Release parseReleases(String json,String installedVersion,String assetName)throws IOException{
+        return parseReleases(json,installedVersion,assetName,false);
+    }
+    static Release parseReleases(String json,String installedVersion,String assetName,boolean stableOnly)throws IOException{
         String installed=normalizeVersion(installedVersion),suffix=normalizeSuffix(assetName);
         if(json==null||json.length()>MAX_JSON)throw new IOException("Invalid release metadata length");
         Object parsed=new Json(json).parse();
@@ -69,6 +77,7 @@ public final class UpdateManager {
         Release result=null;
         for(Object value:(List<?>)parsed){
             if(!(value instanceof Map))continue;Map<?,?> release=(Map<?,?>)value;
+            if(stableOnly&&!Boolean.FALSE.equals(release.get("prerelease")))continue;
             Object tagValue=release.get("tag_name");
             if(!(tagValue instanceof String)||!Boolean.FALSE.equals(release.get("draft"))||
                     !(release.get("prerelease") instanceof Boolean))continue;

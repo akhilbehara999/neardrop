@@ -51,10 +51,41 @@ final class ResumeStore implements Closeable {
             }
         }
     }
-    private int records()throws IOException{
-        int count=0;try(DirectoryStream<Path> stream=Files.newDirectoryStream(root.toPath(),"*.meta")){
-            for(Path p:stream)if(Files.isRegularFile(p,NOFOLLOW_LINKS)&&p.getFileName().toString().matches("[0-9a-f]{64}\\.meta"))count++;
-        }return count;
+    // Bound the receipt cache without discarding incomplete transfers. Only
+    // metadata with a planned destination and no partial data can be evicted.
+    private final LinkedHashSet<Path> receipts=new LinkedHashSet<>();
+    private int recordCount=-1;
+    private synchronized void makeRoom()throws IOException{
+        if(recordCount<0){
+            int count=0;
+            try(DirectoryStream<Path> stream=Files.newDirectoryStream(root.toPath(),"*.meta")){
+                for(Path p:stream){
+                    String name=p.getFileName().toString();
+                    if(name.length()!=69||!Pairing.hex64(name.substring(0,64))||!Files.isRegularFile(p,NOFOLLOW_LINKS))continue;
+                    count++;
+                    String id=name.substring(0,64);
+                    if(Files.exists(child(id+".part"),NOFOLLOW_LINKS)||Files.exists(child(id+".chunks"),NOFOLLOW_LINKS))continue;
+                    try(DataInputStream in=new DataInputStream(Files.newInputStream(p,READ,NOFOLLOW_LINKS))){
+                        if(in.readInt()!=MAGIC)continue;
+                        in.readUTF();in.readLong();in.readInt();in.readFully(new byte[32]);
+                        if(!in.readUTF().isEmpty()&&in.read()==-1)receipts.add(p);
+                    }catch(IOException ignored){}
+                }
+            }
+            recordCount=count;
+        }
+        Iterator<Path> it=receipts.iterator();
+        while(recordCount>=MAX_RECORDS&&it.hasNext()){
+            Path p=it.next();it.remove();
+            String id=p.getFileName().toString().substring(0,64);
+            if(!Files.exists(child(id+".part"),NOFOLLOW_LINKS)&&!Files.exists(child(id+".chunks"),NOFOLLOW_LINKS)
+                &&Files.deleteIfExists(p))recordCount--;
+        }
+        if(recordCount>=MAX_RECORDS)throw new IOException("Finish pending transfers to free resume storage");
+    }
+    long partialBytes(String id)throws IOException{
+        Path part=child(id+".part");
+        return Files.isRegularFile(part,NOFOLLOW_LINKS)?Files.size(part):0;
     }
     static final class State {
         final String id,name;final long size;final int chunk;final byte[] expected;final Path part,journal,meta;
@@ -76,8 +107,8 @@ final class ResumeStore implements Closeable {
             }catch(IOException|RuntimeException ignored){existing=false;}
         }
         if(!existing){
-            if(Files.exists(s.meta,NOFOLLOW_LINKS))reset(s);else if(records()>=MAX_RECORDS)throw new IOException("Resume storage is full; remove expired records");
-            Files.deleteIfExists(s.part);Files.deleteIfExists(s.journal);writeMeta(s);return s;
+            if(Files.exists(s.meta,NOFOLLOW_LINKS))reset(s);makeRoom();
+            Files.deleteIfExists(s.part);Files.deleteIfExists(s.journal);writeMeta(s);recordCount++;return s;
         }
         // A recorded destination is never trusted by name alone.
         if(!s.planned.isEmpty()){
@@ -85,7 +116,7 @@ final class ResumeStore implements Closeable {
             if(!Files.exists(s.part,NOFOLLOW_LINKS)&&Files.isRegularFile(f.toPath(),NOFOLLOW_LINKS)&&f.length()==size&&MessageDigest.isEqual(TransferEngine.fileHash(f,null),expected)){
                 s.completed=f;s.verified=size;Files.deleteIfExists(s.journal);touch(s);return s;
             }
-            s.planned="";writeMeta(s);
+            receipts.remove(s.meta);s.planned="";writeMeta(s);
         }
         verifyPrefix(s);touch(s);return s;
     }
@@ -132,8 +163,8 @@ final class ResumeStore implements Closeable {
         catch(AtomicMoveNotSupportedException e){Files.deleteIfExists(tmp);throw new IOException("Receive storage does not support atomic resume metadata",e);}
     }
     void planned(State s,File destination)throws IOException{s.planned=TransferPaths.relativeTo(target,destination);writeMeta(s);}
-    void finished(State s,File destination)throws IOException{s.completed=destination;s.verified=s.size;Files.deleteIfExists(s.journal);touch(s);}
-    void reset(State s)throws IOException{Files.deleteIfExists(s.meta);Files.deleteIfExists(s.part);Files.deleteIfExists(s.journal);}
+    synchronized void finished(State s,File destination)throws IOException{s.completed=destination;s.verified=s.size;Files.deleteIfExists(s.journal);touch(s);receipts.add(s.meta);}
+    synchronized void reset(State s)throws IOException{receipts.remove(s.meta);if(Files.deleteIfExists(s.meta)&&recordCount>0)recordCount--;Files.deleteIfExists(s.part);Files.deleteIfExists(s.journal);}
     @Override public void close()throws IOException{try{lock.release();}finally{lockChannel.close();}}
 }
 

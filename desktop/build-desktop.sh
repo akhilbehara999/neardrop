@@ -14,7 +14,7 @@ fi
 (cd "$ROOT" && sha256sum -c desktop/flatlaf.sha256)
 BUILD="$ROOT/desktop/build"
 CLASSES="$BUILD/classes"
-OUT="$BUILD/NearDrop-0.5.0-Windows-x64"
+OUT="$BUILD/NearDrop-0.6.0-Windows-x64"
 mkdir -p "$BUILD"
 if [[ ! -s "$ROOT/shared/src/main/resources/neardrop-core.wasm" ]]; then
   echo "Missing compiled Blood WASM: build the shared project first." >&2
@@ -29,7 +29,7 @@ cp "$FLAT" "$ROOT"/libs/*.jar "$OUT/lib/"
 printf 'Manifest-Version: 1.0\nMain-Class: com.ak.neardrop.desktop.NearDrop\nClass-Path: ' > "$BUILD/Manifest.mf"
 for dep in "$OUT"/lib/*.jar; do printf 'lib/%s ' "$(basename "$dep")"; done >> "$BUILD/Manifest.mf"
 printf '\n\n' >> "$BUILD/Manifest.mf"
-"$JDK/bin/jar" --create --file "$OUT/NearDrop.jar" --manifest "$BUILD/Manifest.mf" -C "$CLASSES" .
+"$JDK/bin/jar" --create --file "$OUT/NearDrop.jar" --manifest "$BUILD/Manifest.mf" -C "$CLASSES" . -C "$ROOT" licenses
 cp "$ROOT/desktop/NearDrop.cmd" "$ROOT/desktop/README.txt" "$OUT/"
 "$JDK/bin/java" -Djava.awt.headless=true -jar "$OUT/NearDrop.jar" --self-test
 # Runtime ZIP is downloaded from official Adoptium and its SHA-256 verified.
@@ -51,4 +51,4 @@ else
   echo "Windows x64 runtime not restored; aborting portable build" >&2
   exit 1
 fi
-(cd "$BUILD" && rm -f NearDrop-0.5.0-Windows-x64.zip && zip -q -r NearDrop-0.5.0-Windows-x64.zip NearDrop-0.5.0-Windows-x64)
+(cd "$BUILD" && rm -f NearDrop-0.6.0-Windows-x64.zip && zip -q -r NearDrop-0.6.0-Windows-x64.zip NearDrop-0.6.0-Windows-x64)

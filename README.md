@@ -1,8 +1,8 @@
-# NearDrop 0.5.0 preview
+# NearDrop 0.6.0 preview
 
 NearDrop shares files and clipboard content between nearby Windows and Android devices over Wi-Fi or a hotspot.
 
-Use **0.5.0 on both devices** for six-digit pairing. Install the same preview on both devices to use clipboard sync and incoming previews.
+Use **0.6.0 on both devices** for six-digit pairing. Install the same preview on both devices to use clipboard sync and incoming previews.
 
 - **Send** opens a QR invitation. On the other device, open **Receive** and scan it on Android or import the QR image on Windows. Alternatively, select a sender on the radar and enter the six digits shown on Send.
 - **Choose a device** by holding a file in the outgoing queue. The picker shows nearby devices running Receive. The whole selection is sent after pairing and confirmation. A long press on an Android received file prepares a new transfer.
@@ -11,6 +11,16 @@ Use **0.5.0 on both devices** for six-digit pairing. Install the same preview on
 - **System controls** include the Windows notification area menu, the installed Explorer shortcut, Android Share and a Receive tile you can add in Quick Settings. Windows requests the system backdrop where available. System appearance is read on launch unless overridden.
 - **Privacy** in Settings controls visibility and sender previews. Turning discovery off hides your device from automatic lists. Use the sender QR to pair. Discovery advertises a device label with battery level where available. Previews are off by default. If enabled, the other device sees up to 12 small photo thumbnails or text excerpts of up to 512 bytes before accepting. Treat previews as unverified hints.
 - **Confirm** — Compare the confirmation digits on both screens before approving. You only type the first code. If discovery is blocked, scan or import the QR instead. Keep codes and QR images private.
+
+### Changes in 0.6.0
+
+- Discovery refreshes sender invitations on network changes while the pairing view is active. Select a saved receiver to reconnect. Re-pair after a receiver address changes.
+- Storage preflight covers the batch and checkpoint checks reserve 8 MiB of free space. Completed receipt metadata rotates when capacity is reached. Interrupted data is preserved. Each batch still accepts at most 100 files.
+- Enable **Keep synced text** in Settings to keep 12 encrypted in-memory items. View, pin, copy or clear them on Android Home or Windows Settings. Stop sync first. Pins expire with the session history.
+- Use Ctrl+1 through Ctrl+5 for desktop navigation. Hindi and Telugu translations cover primary navigation only. Network diagnostics can export a summary without addresses or file paths.
+- Optional startup checks contact GitHub for stable releases once a day at most. Installation remains manual.
+
+Read the [privacy information](PRIVACY.md), [test results](docs/qa/results-0.6.0.md) and [release checklist](docs/qa/release-0.6.0.md) before distributing builds.
 
 [Previous release • 0.4.1 and SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.1-preview.1)
 
@@ -41,7 +51,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 
 [Release notes and checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.0)
 
-## 0.5.0 interface
+## 0.6.0 interface
 
 **Windows actual app-code render (light)**
 
@@ -61,7 +71,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 - Adaptive transport buffer and parallel transfer waves based on measured throughput and available memory. Blood's fixed durable chunk boundaries remain unchanged for resume integrity.
 - Trusted nearby receiver identities, with explicit receiver approval still required on every session; no shared credentials or unattended transfer.
 - Explicit plain-text share/copy, safe bounded file previews and local connection/storage diagnostics. No command execution, automatic paste or silent clipboard access.
-- Optional manually initiated GitHub update check and SHA-256 verification. No automatic installation, telemetry or internet requirement for file sharing.
+- Manual and optional daily startup GitHub update checks and SHA-256 verification. No automatic installation, telemetry or internet requirement for file sharing.
 - Windows installer and Explorer context-menu integration; existing Android Share integration remains. The direct-download Windows executable is unsigned and may show a Windows reputation warning. Keep security protections enabled and verify the release checksums.
 
 
@@ -97,7 +107,7 @@ Java implements encrypted direct TLS 1.2/1.3, temporary QR-pinned sender certifi
 
 The desktop build downloads FlatLaf 3.6.2 from Maven Central and verifies it against `desktop/flatlaf.sha256`.
 
-No cloud accounts, ads, external transfer server or telemetry. Only the optional update action connects to GitHub. This experimental preview has not had an independent security audit. Use trusted local networks and verify device codes. No production-security guarantee.
+No cloud accounts, ads, external transfer server or telemetry. Optional manual and startup update checks connect to GitHub. This experimental preview has not had an independent security audit. Use trusted local networks and verify device codes. No production-security guarantee.
 
 ## Build and tests
 

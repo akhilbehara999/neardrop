@@ -10,8 +10,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT="$ROOT/tools/android/android-15"
 SDK="$ROOT/tools/android/android-35/android.jar"
 OUT="$ROOT/android/build"
-VERSION_NAME=0.5.0
-VERSION_CODE=9
+VERSION_NAME=0.6.0
+VERSION_CODE=10
 ALL_ABIS=(arm64-v8a armeabi-v7a x86_64)
 mkdir -p "$OUT"/{classes,dex,assets,dexjars}
 rm -rf "$OUT/classes" "$OUT/assets" "$OUT/lib"

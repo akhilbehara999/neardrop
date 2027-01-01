@@ -1,4 +1,4 @@
-NearDrop 0.5.0 • Windows x64
+NearDrop 0.6.0 • Windows x64
 ============================
 Private local file transfer for Windows and Android. No account or Internet needed.
 
@@ -16,12 +16,17 @@ Private local file transfer for Windows and Android. No account or Internet need
    partial data for up to 7 days. Different final files require an explicit Replace choice. A source that
    changed or moved must be selected again.
 6. Transfers shows verified receipts; select to open a file or folder.
-   Settings includes dark appearance and opt-in adaptive parallel sending.
+   Settings includes dark appearance and adaptive parallel sending (on by default for new installs).
    Parallel mode can use multiple streams for separate large files; speed varies
-   according to actual network and storage. It is off by default.
+   according to actual network and storage.
 
-NearDrop communicates locally only. Temporary pairing codes hold credentials;
+Transfers stay local. Optional update checks contact GitHub. Temporary pairing codes hold credentials;
 never publish them. No pairing credentials are saved in transfer history or queue.
 Host protocol and desktop UI tests passed; actual Windows/Android devices,
 Wi-Fi/hotspot interoperability and network-specific performance remain untested.
 Bundled Windows x64 Temurin Java runtime licenses are in its runtime/ directory.
+
+Ctrl+1 through Ctrl+5 switch pages. Clipboard history is optional and only
+retains synced text in memory until exit or clearing. Turn sync off before
+copying private data. Sensitive text filtering can miss secrets. Exported
+diagnostics omit addresses, device names, file names and pairing codes.

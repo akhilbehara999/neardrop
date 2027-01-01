@@ -4,7 +4,7 @@ Build a **native NSIS installer EXE** for the tested x64 portable package. The s
 ## Build
 From the source root, after building the portable Windows directory:
 ```bash
-desktop/installer/build-installer.sh desktop/build/NearDrop-0.5.0-Windows-x64 0.5.0 desktop/build/NearDrop-0.5.0-Windows-x64-Setup.exe
+desktop/installer/build-installer.sh desktop/build/NearDrop-0.6.0-Windows-x64 0.6.0 desktop/build/NearDrop-0.6.0-Windows-x64-Setup.exe
 ```
 The builder needs Bash, Python 3/Pillow, curl, dpkg-deb, sha256sum, and Debian-compatible x86-64 Linux (Debian 13 was used for the verified build). It restores official pinned NSIS 3.11 and 7-Zip packages to an ignored local tools directory. Alternatively set `NEARDROP_NSIS_TOOLS` to an already restored directory. Package hashes were checked against Debian's signed archive index. The build validates the exact dependency JAR set and hashes against the repo manifest, pins all 315 runtime files, rejects extra package files, checks the application's JAR and x64 runtime metadata, converts existing approved app artwork into a Windows ICO, generates a launcher, builds the setup and uses 7-Zip to test and extract the finished EXE. Every packaged app file is compared with its original SHA-256 before the installer is released. The installer includes third-party license notices and the bundled runtime's original NOTICE/legal files.
 
@@ -24,3 +24,7 @@ The packaging test verifies the PE/NSIS archive and byte-exact payload; it does 
 5. Test update/repair, uninstall, Start menu/context menu cleanup and confirm output files/receipts are preserved.
 6. Test real LAN/hotspot, private firewall prompt and peer interoperability. Do not disable the firewall.
 7. For later installer upgrades that remove or rename bundled files, uninstall the existing installer first to ensure its exact old manifest removes old files.
+
+## Publisher signing
+
+On a protected Windows release workstation with the Windows SDK and a trusted code-signing certificate in the current user certificate store, sign the verified installer using `./desktop/installer/Sign-Release.ps1 -Installer <setup-path> -Thumbprint <publisher-thumbprint>`. This contacts DigiCert for the timestamp. Verify the resulting installer on a clean Windows machine and generate the release digest after signing. The script does not publish the installer.
