@@ -24,6 +24,7 @@ jobs:
         run: bash shared/native/test-wasm-compat.sh
       - name: Compile desktop and run host regression tests
         run: bash tests/regression.sh
+      - uses: android-actions/setup-android@v3
       - name: Build and verify disposable Android previews
         env:
           NEARDROP_USE_PREBUILT: '1'
