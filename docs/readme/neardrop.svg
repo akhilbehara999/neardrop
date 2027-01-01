@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 304" width="1280" height="304" role="img" aria-labelledby="title desc">
+  <title id="title">NearDrop</title>
+  <desc id="desc">Local sharing for Android and Windows. A document travels between a phone and a laptop.</desc>
+  <defs>
+    <linearGradient id="base" x2="1" y2=".25">
+      <stop stop-color="#11141C"/><stop offset="1" stop-color="#20232F"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#FF7142" stop-opacity=".35"/><stop offset="1" stop-color="#F55625" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="orange" x2=".35" y2="1">
+      <stop stop-color="#FFA27B"/><stop offset="1" stop-color="#FF5420"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".2" y2="1">
+      <stop stop-color="#E2E5EF"/><stop offset="1" stop-color="#696D80"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".85" y2="1">
+      <stop stop-color="#424151"/><stop offset="1" stop-color="#1B1F29"/>
+    </linearGradient>
+    <clipPath id="frame"><rect width="1280" height="304" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="304" fill="url(#base)"/>
+    <ellipse cx="910" cy="155" rx="390" ry="268" fill="url(#glow)"/>
+    <g fill="none" stroke="#FFB49B" stroke-opacity=".15" stroke-width="1.4">
+      <circle cx="910" cy="152" r="98"/><circle cx="910" cy="152" r="155"/>
+      <circle cx="910" cy="152" r="215"/><circle cx="910" cy="152" r="276"/>
+      <circle cx="910" cy="152" r="341"/>
+    </g>
+    <g fill="#FF9368">
+      <circle cx="827" cy="21" r="4"/><circle cx="1112" cy="79" r="4"/>
+      <circle cx="824" cy="278" r="3"/><circle cx="1170" cy="245" r="3"/>
+    </g>
+    <g fill="url(#orange)" transform="translate(70 78) scale(.86)">
+      <path d="M0 40 Q0 29 11 29 H25 L35 39 15 56 V69 L39 89 V73 L58 58 V89 Q58 100 47 100 H24 L0 79Z"/>
+      <path d="M100 60 Q100 71 89 71 H75 L65 61 85 44 V31 L61 11 V27 L42 42 V11 Q42 0 53 0 H76 L100 21Z"/>
+      <path d="M26 63 40 48 V55 L62 37 V29 L76 38 61 53 V46 L40 64 V72Z"/>
+    </g>
+    <g font-family="Segoe UI,Arial,sans-serif">
+      <text x="177" y="151" font-size="86" font-weight="700" fill="#FAFBFF" letter-spacing="-3">NearDrop</text>
+      <text x="72" y="222" font-size="29" fill="#E6E6ED">Local sharing for Android and Windows</text>
+    </g>
+    <g transform="rotate(-7 735 155)">
+      <rect x="680" y="57" width="110" height="198" rx="23" fill="#0F1119" opacity=".55"/>
+      <rect x="680" y="51" width="110" height="198" rx="23" fill="url(#glass)" stroke="url(#edge)" stroke-width="5"/>
+      <rect x="717" y="62" width="36" height="6" rx="3" fill="#161821"/>
+      <rect x="714" y="235" width="42" height="3" rx="1.5" fill="#CED0D8"/>
+      <circle cx="735" cy="150" r="31" fill="url(#orange)"/>
+      <path d="M723 162 L747 138 M726 138 H747 V159" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+    <g>
+      <rect x="1017" y="91" width="181" height="122" rx="12" fill="url(#glass)" stroke="url(#edge)" stroke-width="5"/>
+      <path d="M998 208 H1218 Q1218 222 1201 222 H1015 Q998 222 998 208" fill="url(#edge)"/>
+      <path d="M1086 208 H1130 L1126 213 H1090Z" fill="#686B7B"/>
+      <circle cx="1108" cy="150" r="30" fill="#FFE3D7"/>
+      <path d="M1096 138 L1120 162 M1099 162 H1120 V141" stroke="#D3481A" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </g>
+    <path d="M805 153 Q849 117 908 151 T1002 153" stroke="#FFA786" stroke-linecap="round" stroke-dasharray="1 13" stroke-width="6" fill="none"/>
+    <g transform="rotate(9 910 152)">
+      <path d="M875 114 Q875 103 886 103 H922 L945 126 V190 Q945 201 934 201 H886 Q875 201 875 190Z" fill="#FFF8F3"/>
+      <path d="M922 103 V119 Q922 126 930 126 H945" fill="#FFB492"/>
+      <path d="M891 143 H929 M891 156 H929 M891 169 H914" stroke="#F76933" stroke-width="5" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>
