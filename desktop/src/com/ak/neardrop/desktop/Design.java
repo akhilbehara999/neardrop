@@ -49,16 +49,16 @@ final class Design {
             timer.restart();
         }
         private void advance(){
-            float t=Math.max(0,1-(System.nanoTime()-start)/195_000_000f);
-            remaining=t*t*t*(2.35f*t-1.35f);
+            float t=Math.max(0,1-(System.nanoTime()-start)/245_000_000f);
+            remaining=t*t*t;
             if(t==0)timer.stop();
             repaint();
         }
         @Override protected void paintChildren(Graphics raw){
             if(remaining==0){super.paintChildren(raw);return;}
             Graphics2D g=(Graphics2D)raw.create();
-            g.translate(0,remaining*7);
-            g.setComposite(AlphaComposite.SrcOver.derive(1-.35f*Math.max(0,remaining)));
+            g.translate(0,remaining*18);
+            g.setComposite(AlphaComposite.SrcOver.derive(1-.72f*Math.max(0,remaining)));
             super.paintChildren(g);
             g.dispose();
         }
@@ -127,6 +127,41 @@ final class Design {
         dialog.setMultipleMode(multi);
         try{dialog.setVisible(true);return dialog.getFiles();}
         finally{dialog.dispose();}
+    }
+
+    static JCheckBox toggle(String text,boolean selected){
+        JCheckBox toggle=new JCheckBox(text,selected);
+        toggle.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        toggle.setFont(font(14,true));toggle.setIconTextGap(12);
+        toggle.setHorizontalTextPosition(SwingConstants.LEFT);
+        class Track implements Icon {
+            float position=selected?1:0,from;
+            long start;
+            final Timer slide=new Timer(16,e->tick());
+            void change(){
+                if(!motion()||!toggle.isShowing()){
+                    slide.stop();position=toggle.isSelected()?1:0;return;
+                }
+                start=System.nanoTime();from=position;slide.restart();
+            }
+            void tick(){
+                float t=Math.min(1,(System.nanoTime()-start)/165000000f);
+                float end=toggle.isSelected()?1:0;
+                position=end+(from-end)*(1-t)*(1-t)*(1-t);
+                toggle.repaint();if(t>=1)slide.stop();
+            }
+            public int getIconWidth(){return 44;}
+            public int getIconHeight(){return 26;}
+            public void paintIcon(Component c,Graphics raw,int x,int y){
+                Graphics2D g=(Graphics2D)raw.create();aa(g);
+                g.setColor(toggle.isSelected()?primaryFill():new Color(dark?0x596173:0x8993a6));
+                g.fillRoundRect(x,y,44,26,26,26);
+                g.setColor(Color.WHITE);g.fillOval(x+3+Math.round(18*position),y+3,20,20);
+                g.dispose();
+            }
+        }
+        Track track=new Track();toggle.setIcon(track);toggle.setSelectedIcon(track);
+        toggle.addItemListener(e->track.change());return toggle;
     }
 
     static JTextField pinField(){

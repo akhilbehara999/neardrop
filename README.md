@@ -73,7 +73,7 @@ These screens were rendered from 0.6.2. The example QR uses a test address.
 
 ## What changed in 0.6.2
 
-- Windows opens with three animated buttons. Press **Esc** to return home.
+- Windows opens with three round buttons on a soft gradient. Buttons respond to hover and press, and page transitions follow the Windows animation preference. Press **Esc** to return home.
 - Both apps have three settings switches for dark mode, discovery and synced text history.
 - Large batches can use parallel transfers automatically. File offers omit previews. Updates are checked manually.
 - The Android launcher now displays **NearDrop**. The package identity and signing certificate remain compatible with the previous preview.
