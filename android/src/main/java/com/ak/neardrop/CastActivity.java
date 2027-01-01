@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.*;
 
 /** Same-network screen casting hub. Viewer stays visible; sender keeps a foreground Stop notification. */
 public final class CastActivity extends Activity {
-    private int bg=0xfff7f5f0,ink=0xff20211f,card=0xfffdfbf7,accent=0xfff04e28,muted=0xff57544e,stroke=0xffded8ce;
+    private int bg=0xfff4f6fa,ink=0xff192131,card=0xffffffff,accent=0xffc73d12,muted=0xff586477,stroke=0xffdce1ea;
     private static final int REQUEST_CAPTURE=512,IMPORT_QR=513,CAMERA_PERMISSION=514;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService network=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"NearDrop Cast UI");t.setDaemon(true);return t;});
@@ -47,7 +47,7 @@ public final class CastActivity extends Activity {
     };
     @Override public void onCreate(Bundle saved){
         boolean dark=getSharedPreferences("neardrop",MODE_PRIVATE).getBoolean("dark",false);
-        if(dark){setTheme(getResources().getIdentifier("AppDark","style",getPackageName()));bg=0xff201e1b;ink=0xfff7f5f0;card=0xff302c27;accent=0xffff7956;muted=0xffc4b9ae;stroke=0xff51483f;}
+        if(dark){setTheme(getResources().getIdentifier("AppDark","style",getPackageName()));bg=0xff12151b;ink=0xfff4f6fa;card=0xff1e222b;accent=0xffff9876;muted=0xffb3bdcc;stroke=0xff393f4b;}
         super.onCreate(saved);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(bg);
         root.setOnApplyWindowInsetsListener((v,insets)->{if(Build.VERSION.SDK_INT>=35){android.graphics.Insets s=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());root.setPadding(s.left,s.top,s.right,s.bottom);}return insets;});
@@ -68,7 +68,7 @@ public final class CastActivity extends Activity {
         add(sharing,input,7);importQr=button("Import QR image",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT_QR);});add(sharing,importQr,5);scan=button("Scan viewer QR",false,this::scanPermission);add(sharing,scan,5);
         share=button("Share phone screen",true,this::requestCapture);add(sharing,share,7);add(body,sharing,12);
         stop=button("Stop cast",false,this::stop);add(body,stop,12);
-        setContentView(root);if(Build.VERSION.SDK_INT>=35)root.requestApplyInsets();buttons(CastCaptureService.active());
+        setContentView(root);Motion.enter(body);if(Build.VERSION.SDK_INT>=35)root.requestApplyInsets();buttons(CastCaptureService.active());
     }
     @Override protected void onResume(){super.onResume();ui.removeCallbacks(tick);ui.post(tick);}
     @Override protected void onPause(){super.onPause();ui.removeCallbacks(tick);}
@@ -77,8 +77,8 @@ public final class CastActivity extends Activity {
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private GradientDrawable box(int fill,int line){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(14));if(line!=0)d.setStroke(dp(1),line);return d;}
     private LinearLayout panel(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(dp(14),dp(14),dp(14),dp(14));l.setBackground(box(card,stroke));return l;}
-    private TextView text(String s,int size,boolean strong){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(strong?ink:muted);if(strong)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
-    private Button button(String title,boolean primary,Runnable run){Button b=new Button(this);b.setAllCaps(false);b.setText(title);b.setTextSize(15);b.setTextColor(primary?Color.WHITE:ink);b.setMinHeight(dp(52));b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22888888),box(primary?0xffe34420:bg,primary?0:stroke),box(Color.WHITE,0)));b.setOnClickListener(v->run.run());return b;}
+    private TextView text(String s,int size,boolean strong){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setLineSpacing(dp(3),1);t.setTextColor(strong?ink:muted);if(strong)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
+    private Button button(String title,boolean primary,Runnable run){Button b=new Button(this);b.setAllCaps(false);b.setText(title);b.setTextSize(16);b.setTextColor(primary?Color.WHITE:ink);b.setMinHeight(dp(52));b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22888888),box(primary?0xffc73d12:bg,primary?0:stroke),box(Color.WHITE,0)));Motion.press(b);b.setOnClickListener(v->run.run());return b;}
     private void add(LinearLayout l,View v,int gap){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(gap);l.addView(v,p);}
     private void buttons(boolean busy){watch.setEnabled(!busy);share.setEnabled(!busy);importQr.setEnabled(!busy);scan.setEnabled(!busy);addresses.setEnabled(!busy);stop.setEnabled(busy);}
     private void startViewer(){

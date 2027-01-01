@@ -9,8 +9,8 @@ import java.io.*;
 import java.util.*;
 /** Private read-only provider; nested files accessible only through explicit URI grants. */
 public final class ReceivedProvider extends ContentProvider {
- static Uri uri(String relativeName){
-  Uri.Builder builder=new Uri.Builder().scheme("content").authority("com.ak.neardrop.received");
+ static Uri uri(Context context,String relativeName){
+  Uri.Builder builder=new Uri.Builder().scheme("content").authority(context.getPackageName()+".received");
   for(String component:relativeName.split("/",-1))builder.appendPath(component);
   return builder.build();
  }

@@ -1,8 +1,20 @@
-# NearDrop v0.4.0 — Porcelain & Orange
+# NearDrop 0.4.1 preview
+
+NearDrop shares files and screens between nearby Windows and Android devices over Wi-Fi or a hotspot.
+
+[Download the 0.4.1 preview and SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.1-preview.1)
+
+- **Windows x64** — Use the unsigned Setup EXE or extract the portable ZIP and open NearDrop.cmd. Both include Java. The sidebar adapts to narrower windows and keeps labels visible.
+- **Android 9+** — Choose the universal APK if you are unsure of your processor. NearDrop Preview installs alongside 0.4.0 with a separate signing certificate, app data and transfer history. Keep the original app installed to retain access to its private files.
+- **Manual testing** — Try resizing the desktop window while pairing, switching tabs, and resuming a paused transfer. Physical-device testing is pending.
+
+To build the separate Android preview, set `NEARDROP_PREVIEW=1` with a dedicated signing key when running `android/build.sh`. Set the same flag and `NEARDROP_EXPECTED_CERT_SHA256` to the preview certificate digest when running `android/verify-release.sh`. The default build retains the original application ID.
+
+## Previous release • 0.4.0
 
 NearDrop is an experimental offline-first file sharing utility for Android and Windows. The v0.4.0 preview includes the refreshed interface and expanded transfer features and screen casting. This is a production candidate, not a certified stable release. The six pinned Maven dependencies returned no listed advisories in the 2027-01-01 OSV scan after upgrading Bouncy Castle to 1.87; see [security scan](docs/qa/security-scan.md). Physical Android/Windows device and hotspot testing remain pending.
 
-## Download v0.4.0 (preview)
+### Download v0.4.0 (preview)
 
 | Platform | Package |
 | --- | --- |
@@ -15,7 +27,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 
 [Release notes and checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.0)
 
-## Interface
+## 0.4.1 interface
 
 **Windows actual app-code render (light)**
 
@@ -25,7 +37,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 
 ![Windows dark appearance](docs/screenshots/desktop-send-dark.png)
 
-**Android approved concept (not a physical-device screenshot)**
+**Earlier Android concept (not a physical-device screenshot)**
 
 ![Android interface concept](docs/design/android.jpg)
 

@@ -8,7 +8,7 @@ diff -u <(awk '{print $2}' "$ROOT/deps-sha256.txt" | sort) <(cd "$ROOT" && find 
 
 BUILD="$ROOT/desktop/build"
 CLASSES="$BUILD/classes"
-OUT="$BUILD/NearDrop-0.4.0-Windows-x64"
+OUT="$BUILD/NearDrop-0.4.1-Windows-x64"
 mkdir -p "$BUILD"
 if [[ ! -s "$ROOT/shared/src/main/resources/neardrop-core.wasm" ]]; then
   echo "Missing compiled Blood WASM: build the shared project first." >&2
@@ -45,4 +45,4 @@ else
   echo "Windows x64 runtime not restored; aborting portable build" >&2
   exit 1
 fi
-(cd "$BUILD" && rm -f NearDrop-0.4.0-Windows-x64.zip && zip -q -r NearDrop-0.4.0-Windows-x64.zip NearDrop-0.4.0-Windows-x64)
+(cd "$BUILD" && rm -f NearDrop-0.4.1-Windows-x64.zip && zip -q -r NearDrop-0.4.1-Windows-x64.zip NearDrop-0.4.1-Windows-x64)

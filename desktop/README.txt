@@ -1,4 +1,4 @@
-NearDrop 0.4.0 • Windows x64
+NearDrop 0.4.1 • Windows x64
 ============================
 Private local file transfer for Windows and Android. No account or Internet needed.
 

@@ -10,8 +10,8 @@ export PATH="$JAVA_HOME/bin:$PATH"
 BT="$ROOT/tools/android/android-15"
 SDK="$ROOT/tools/android/android-35/android.jar"
 OUT="$ROOT/android/build"
-VERSION_NAME=0.4.0
-VERSION_CODE=4
+VERSION_NAME=0.4.1
+VERSION_CODE=5
 ALL_ABIS=(arm64-v8a armeabi-v7a x86_64)
 mkdir -p "$OUT"/{classes,dex,assets,dexjars}
 rm -rf "$OUT/classes" "$OUT/assets" "$OUT/lib"
@@ -36,7 +36,17 @@ for abi in "${ALL_ABIS[@]}"; do
 done
 cp "$ROOT"/licenses/* "$OUT/assets/licenses/"
 "$BT/aapt2" compile --dir "$ROOT/android/src/main/res" -o "$OUT/resources.zip"
-"$BT/aapt2" link -o "$OUT/base.apk" --manifest "$ROOT/android/src/main/AndroidManifest.xml" -I "$SDK" --min-sdk-version 28 --target-sdk-version 35 --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -A "$OUT/assets" "$OUT/resources.zip"
+manifest="$ROOT/android/src/main/AndroidManifest.xml"
+if [[ "${NEARDROP_PREVIEW:-0}" == 1 ]]; then
+  # Keep the original Java component names and isolate preview data and URI grants.
+  sed -e 's/package="com.ak.neardrop"/package="com.ak.neardrop.preview"/' \
+      -e 's/android:name="\./android:name="com.ak.neardrop./g' \
+      -e 's/com.ak.neardrop.received/com.ak.neardrop.preview.received/' \
+      -e 's/android:label="NearDrop"/android:label="NearDrop Preview"/' \
+      "$manifest" > "$OUT/AndroidManifest.xml"
+  manifest="$OUT/AndroidManifest.xml"
+fi
+"$BT/aapt2" link -o "$OUT/base.apk" --manifest "$manifest" -I "$SDK" --min-sdk-version 28 --target-sdk-version 35 --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -A "$OUT/assets" "$OUT/resources.zip"
 python3 - "$ROOT/libs" "$OUT/dexjars" <<'PY'
 import zipfile,sys,pathlib
 source,dest=map(pathlib.Path,sys.argv[1:])
