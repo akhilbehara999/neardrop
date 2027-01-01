@@ -32,19 +32,44 @@ public final class Discovery {
     private static final long REPLY_INTERVAL_NS = TimeUnit.MILLISECONDS.toNanos(500);
     private static final String QUERY = "ND-D1|FIND|", REPLY = "ND-D1|HERE|", MAGIC = "ND-D1-PAIR";
     private static final SecureRandom RANDOM = new SecureRandom();
-    private static final int CAST_PORT = 44838;
     private static final String PIN_MAGIC = "ND-D2-PIN";
 
     public static String sixDigits() {
         return String.format(Locale.ROOT, "%06d", RANDOM.nextInt(1000000));
     }
 
-    static Advertiser castViewer(Pairing pairing) throws Exception {
-        // CastSession still requires explicit viewer approval before any frames.
-        return new Advertiser(pairing, "NearDrop Cast", (name,host,request)->true, null, true);
-    }
 
     private Discovery() {}
+    private static final int SEND_PORT=44839;
+    private static final String JOIN="ND-JOIN-1";
+    public static Advertiser invite(InetAddress address,String name,Approval approval,
+                                     java.util.function.Consumer<Pairing> connected)throws Exception{
+        return new Advertiser(null,safeName(name),approval,null,address,Objects.requireNonNull(connected));
+    }
+    public static List<Nearby> senders(int timeout)throws IOException{
+        return scan(timeout,null,SEND_PORT);
+    }
+    public static void join(Pairing receiver,String name,Nearby sender,String code,String request,AtomicBoolean cancel)throws Exception{
+        if(code!=null && code.startsWith("NDS1|")){
+            if(code.length()>256)throw new IOException("Invalid QR");
+            String[] fields=code.split("[|]",-1);
+            if(fields.length!=5)throw new IOException("Invalid QR");
+            sender=new Nearby("Sender",fields[1],Integer.parseInt(fields[2]),fields[3]);
+            code=fields[4];
+        }
+        if(code==null||!code.matches("[0-9]{6}"))throw new IOException("Enter six digits");
+        List<Nearby> choices=sender==null?senders(1350):Collections.singletonList(sender);
+        int attempts=0;
+        for(Nearby candidate:choices){
+            if(cancelled(cancel)||++attempts>6)break;
+            try{
+                exchange(candidate,name,request,cancel,code,Objects.requireNonNull(receiver));
+                return;
+            }catch(IOException failure){if(sender!=null)throw failure;}
+        }
+        throw new IOException("Check the sender code and network.");
+    }
+
 
     /** UI callback, invoked on a bounded worker, not the UI thread. Do not approve
      * based on a device name. Display requestCode (six digits, eight on older builds), have the receiver
@@ -88,8 +113,12 @@ public final class Discovery {
     }
 
     public static final class Advertiser implements AutoCloseable {
+        private final java.util.function.Consumer<Pairing> connected;
+        public String invitation(){
+            if(connected==null)throw new IllegalStateException();
+            return "NDS1|"+boundAddress.getHostAddress()+"|"+pairServer.getLocalPort()+"|"+fingerprint+"|"+pin;
+        }
         private final Pairing pairing;
-        private final boolean cast;
         private final String pin = sixDigits();
         private int failures;
         public String pin() { return pin; }
@@ -109,17 +138,16 @@ public final class Discovery {
         private volatile Future<Boolean> activeApproval;
 
         private Advertiser(Pairing pairing, String name, Approval approval, File privateIdentityDir) throws Exception {
-            this(pairing,name,approval,privateIdentityDir,false);
+            this(pairing,name,approval,privateIdentityDir,InetAddress.getByName(pairing.host),null);
         }
-
-        private Advertiser(Pairing pairing,String name,Approval approval,File privateIdentityDir,boolean cast) throws Exception {
-            this.cast = cast;
+        private Advertiser(Pairing pairing,String name,Approval approval,File privateIdentityDir,
+                           InetAddress local,java.util.function.Consumer<Pairing> connected)throws Exception {
+            this.connected=connected;
             this.pairing = pairing;
             this.approval = approval;
             this.deviceName = name;
             TlsIdentity identity = privateIdentityDir==null ? TlsIdentity.fresh() : TlsIdentity.stable(privateIdentityDir);
             fingerprint = identity.fingerprint;
-            InetAddress local = InetAddress.getByName(pairing.host); // numeric literal, checked by Pairing
             boundAddress = local;
             networkPrefix = selectedSubnet(local);
             SSLServerSocket tcp = null;
@@ -134,7 +162,7 @@ public final class Discovery {
                 // on which the temporary TLS and transfer endpoints are listening.
                 rx = new DatagramSocket(null);
                 rx.setReuseAddress(false);
-                rx.bind(new InetSocketAddress(cast ? CAST_PORT : UDP_PORT));
+                rx.bind(new InetSocketAddress(connected==null?UDP_PORT:SEND_PORT));
                 rx.setSoTimeout(500);
                 tx = new DatagramSocket(new InetSocketAddress(local, 0));
             } catch (Exception e) {
@@ -247,16 +275,19 @@ public final class Discovery {
             DataInputStream in = new DataInputStream(socket.getInputStream());
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             String protocol = readText(in, 24);
-            if (PIN_MAGIC.equals(protocol)) {
+            if ((connected!=null)!=JOIN.equals(protocol)) return;
+            if (PIN_MAGIC.equals(protocol)||JOIN.equals(protocol)) {
                 if (failures >= 5) return;
                 failures++;
-                PinExchange.verify(in,out,true,pin,fingerprint,cast);
+                PinExchange.verify(in,out,true,pin,fingerprint);
                 failures=0;
-            } else if (cast || !MAGIC.equals(protocol)) return;
+            } else if (!MAGIC.equals(protocol)) return;
             String name = safeName(readText(in, MAX_NAME_BYTES));
             String requestCode = readText(in, 8);
             if (!validRequestCode(requestCode) || !isActive()) return;
 
+            Pairing destination=connected==null?null:Pairing.parse(readText(in,MAX_PACKET));
+            if(destination!=null&&!host.equals(destination.host))return;
             boolean allowed = false;
             Future<Boolean> future = null;
             try {
@@ -279,7 +310,8 @@ public final class Discovery {
             // No secret was sent until the pinned TLS exchange and a fresh,
             // explicit approval. The actual transfer endpoint is returned here.
             out.writeByte(1);
-            writeText(out, pairing.encode(), MAX_PACKET);
+            if(connected==null)writeText(out, pairing.encode(), MAX_PACKET);
+            else { out.flush(); connected.accept(destination); }
             out.flush();
         }
 
@@ -397,19 +429,19 @@ public final class Discovery {
     }
     private static Pairing connectPinned(Nearby nearby,String senderName,String requestCode,
             AtomicBoolean cancelled)throws Exception{
-        return exchange(nearby,senderName,requestCode,cancelled,null,false);
+        return exchange(nearby,senderName,requestCode,cancelled,null,null);
     }
 
     public static VerifiedConnection byPin(Nearby selected,String pin,String sender,String request,
-            AtomicBoolean cancelled,boolean cast) throws Exception {
+            AtomicBoolean cancelled) throws Exception {
         if (pin==null || !pin.matches("[0-9]{6}")) throw new IOException("Enter six digits");
-        List<Nearby> devices = selected==null ? scan(1350,cancelled,cast?CAST_PORT:UDP_PORT)
+        List<Nearby> devices = selected==null ? scan(1350,cancelled,UDP_PORT)
                 : Collections.singletonList(selected);
         int tried=0;
         for (Nearby candidate:devices) {
             if (cancelled(cancelled) || ++tried>6) break;
             try {
-                Pairing result=exchange(candidate,sender,request,cancelled,pin,cast);
+                Pairing result=exchange(candidate,sender,request,cancelled,pin,null);
                 return new VerifiedConnection(result,candidate);
             } catch (IOException failed) {
                 if (selected!=null) throw failed;
@@ -419,12 +451,13 @@ public final class Discovery {
     }
 
     private static Pairing exchange(Nearby nearby,String senderName,String requestCode,AtomicBoolean cancelled,
-                                    String pin,boolean cast)throws Exception{
+                                    String pin,Pairing receiver)throws Exception{
         if (!validRequestCode(requestCode)) throw new IllegalArgumentException("Invalid sender request code");
         if (!Pairing.localIpv4(nearby.host)) throw new IllegalArgumentException("Non-local discovery endpoint");
         if (cancelled(cancelled)) throw new InterruptedIOException("Pairing cancelled");
         SSLContext pinned = TlsIdentity.pinnedClient(nearby.fingerprint);
         try (SSLSocket socket = (SSLSocket) pinned.getSocketFactory().createSocket()) {
+            if(receiver!=null)socket.bind(new InetSocketAddress(InetAddress.getByName(receiver.host),0));
             socket.connect(new InetSocketAddress(InetAddress.getByName(nearby.host), nearby.port), HANDSHAKE_MS);
             socket.setSoTimeout(HANDSHAKE_MS);
             TlsIdentity.tlsOnly(socket);
@@ -432,12 +465,13 @@ public final class Discovery {
             if (cancelled(cancelled)) throw new InterruptedIOException("Pairing cancelled");
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             DataInputStream in = new DataInputStream(socket.getInputStream());
-            writeText(out, pin==null?MAGIC:PIN_MAGIC, 24);
+            writeText(out, receiver!=null?JOIN:pin==null?MAGIC:PIN_MAGIC, 24);
             out.flush();
-            if(pin!=null) PinExchange.verify(in,out,false,pin,nearby.fingerprint,cast);
+            if(pin!=null) PinExchange.verify(in,out,false,pin,nearby.fingerprint);
             if(cancelled(cancelled))throw new InterruptedIOException("Pairing cancelled");
             writeText(out, safeName(senderName), MAX_NAME_BYTES);
             writeText(out, requestCode, 8);
+            if(receiver!=null)writeText(out,receiver.encode(),MAX_PACKET);
             out.flush();
             long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(APPROVAL_MS + 5000L);
             socket.setSoTimeout(300);
@@ -450,6 +484,7 @@ public final class Discovery {
             if (answer == -1) throw new SocketTimeoutException("The receiver did not approve the pairing in time");
             if (answer != 1) throw new SecurityException("The receiver denied the pairing request");
             socket.setSoTimeout(HANDSHAKE_MS);
+            if(receiver!=null)return receiver;
             Pairing pairing = Pairing.parse(readText(in, MAX_PACKET));
             // Never accept a different advertised address or a public/remote redirect.
             if (!nearby.host.equals(pairing.host)) throw new SecurityException("Receiver returned a different transfer address");

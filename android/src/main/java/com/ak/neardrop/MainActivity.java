@@ -73,7 +73,7 @@ public class MainActivity extends Activity {
     private final Map<Staged,TextView> rowMeta=new IdentityHashMap<>();
     private final Map<Staged,NearGraphic> rowIndicators=new IdentityHashMap<>();
     
-    private String pairText;
+
     private final ArrayList<File> recent=new ArrayList<>();
     private Pairing peer;
     private String draftText;
@@ -162,6 +162,7 @@ public class MainActivity extends Activity {
     }
     private TextView centered(String value,int size,int color,boolean bold){TextView t=text(value,size,color,bold);t.setGravity(Gravity.CENTER);return t;}
     private void layout(String page,String heading,String tagline){
+        endInvite();
         String previous=screen;screen=page;progressLabel=null;progressBar=null;statusText=null;cancelButton=null;retryButton=null;
         activeHeadline=null;activePercent=null;activeRate=null;activeTrack=null;totalLabel=null;timeLabel=null;secureLabel=null;fileRows=null;rowMeta.clear();rowIndicators.clear();
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(BG);
@@ -262,7 +263,7 @@ public class MainActivity extends Activity {
         tools.setPadding(dp(4),dp(2),dp(4),dp(2));
         add(tools,option("Share text or link","copy",()->clipboardDialog(null)),0);
         divider(tools);
-        add(tools,option("Cast screen","device",this::openCast),0);
+        add(tools,option("Linked clipboard","copy",this::clipboardMenu),0);
         add(body,tools,12);
         if(activeSend||!pending.isEmpty())
             add(body,option(activeSend?"View active transfer":"Resume transfer","transfers",this::showActive),12);
@@ -328,11 +329,11 @@ public class MainActivity extends Activity {
         divider(tools);
         add(tools,option("Check for updates","transfers",this::checkUpdates),0);
         add(body,tools,10);
-        add(body,centered("NearDrop 0.4.3  •  Update checks use GitHub",13,MUTED,false),18);
+        add(body,centered("NearDrop 0.4.4  •  Update checks use GitHub",13,MUTED,false),18);
     }
     private void networkHelp(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text("No router? Set up a phone hotspot",18,TEXT,true),0);
-        add(content,text("1. Turn on hotspot on one phone using system settings. If the phone allows it, mobile data can stay off.\n2. Join that network from the other phone or PC.\n3. Open Receive on one device and Find nearby devices on the other. QR and manual pairing also work.",15,MUTED,false),8);
+        add(content,text("1. Turn on hotspot on one phone using system settings. If the phone allows it, mobile data can stay off.\n2. Join that network from the other phone or PC.\n3. Open Send and scan its QR from Receive on the other device.",15,MUTED,false),8);
         add(content,text(localAddresses().isEmpty()?"Not connected to a local IPv4 network yet.":"Local network detected. Return here after connecting.",14,TEXT,true),10);
         new AlertDialog.Builder(this).setTitle("Connect without internet").setView(content).setPositiveButton("Wi-Fi settings",(d,w)->startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS))).setNeutralButton("Hotspot settings",(d,w)->{try{startActivity(new Intent("android.settings.TETHER_SETTINGS"));}catch(Exception e){startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));}}).setNegativeButton("Done",null).show();
     }
@@ -341,23 +342,10 @@ public class MainActivity extends Activity {
         layout("send",draftText==null?"Send files":"Share text","");
         if(peer==null||addingPeer){
             LinearLayout panel=card();
-            add(panel,text(addingPeer?"Add a receiver":"Pair with a device",20,TEXT,true),0);
-            add(panel,text("Open Receive on the other device and enter its six digits here.",15,MUTED,false),6);
-            EditText pin=MobileUi.pin(this,TEXT,MUTED,BG,accentText());
-            add(panel,pin,18);
-            Button pair=button("Pair device",true,()->{
-                String value=pin.getText().toString();
-                if(value.length()!=6){pin.setError("Enter all six digits");return;}
-                pin.setText("");
-                ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
-                    .hideSoftInputFromWindow(pin.getWindowToken(),0);
-                connectNearby(null,value);
-            });
-            pin.setOnEditorActionListener((v,id,event)->{pair.performClick();return true;});
-            add(panel,pair,12);
             add(body,panel,0);
-            add(body,option("Scan QR code","qr",this::scanPermission),16);
-            add(body,option("Find nearby devices","wifi",this::findNearby),8);
+            startInvite(panel);
+            if(!addingPeer&&pending.isEmpty()&&draftText==null)add(body,button("Select files",true,this::openPicker),12);
+            add(body,option("Find nearby receivers","wifi",this::findNearby),12);
             if(addingPeer)add(body,button("Cancel",false,()->{addingPeer=false;showSend();}),12);
             else add(body,centered("Use the same Wi-Fi or hotspot on both devices.",14,MUTED,false),20);
             return;
@@ -369,6 +357,7 @@ public class MainActivity extends Activity {
             for(Pairing p:extraPeers){LinearLayout row=horizontal();row.addView(text(p.host+" • "+p.fingerprint.substring(0,8).toUpperCase(Locale.ROOT),13,TEXT,false),new LinearLayout.LayoutParams(0,-2,1));Button remove=button("Remove",false,()->{extraPeers.remove(p);satisfiedPeers.remove(p.fingerprint);showSend();});row.addView(remove);add(c,row,5);}
         if(extraPeers.size()<7)add(c,option("Add another receiver","device",()->{addingPeer=true;showSend();}),0);
         add(body,c,0);
+        add(body,option("Linked clipboard","copy",this::clipboardMenu),10);
         if(!pending.isEmpty()){
             add(body,button("Review pending transfer",true,this::showActive),14);
             return;
@@ -396,6 +385,21 @@ public class MainActivity extends Activity {
     private ProgressBar bar(){ProgressBar p=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);p.setMax(1000);p.setProgressTintList(android.content.res.ColorStateList.valueOf(MINT));p.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(STROKE));p.setMinimumHeight(dp(6));return p;}
     private void showActive(){
         layout("active","Transfer","");
+        if(!activeSend&&!pending.isEmpty()&&transferStatus.equals("Ready to send")){
+            add(body,heading(pending.size()==1?"1 file selected":pending.size()+" files selected",24),4);
+            add(body,text("Hold any file to choose a receiver for the whole selection.",15,MUTED,false),8);
+            fileRows=new LinearLayout(this);fileRows.setOrientation(1);add(body,fileRows,14);buildRows();
+            if(peer==null){
+                LinearLayout invitationPanel=card();add(body,invitationPanel,14);
+                startInvite(invitationPanel);
+            }else{
+                add(body,text("Send to "+peer.host+(extraPeers.isEmpty()?"":" and "+extraPeers.size()+" more"),16,TEXT,true),14);
+                add(body,button("Send now",true,this::retry),10);
+            }
+            add(body,option("Choose nearby receiver","device",this::findNearby),12);
+            add(body,button("Discard selection",false,this::cancelActive),10);
+            return;
+        }
         activeHeadline=heading("Sending files",26);add(body,activeHeadline,4);
         LinearLayout connection=horizontal();connection.setPadding(dp(2),dp(9),dp(2),dp(6));icon("device",TEXT,40,connection);
         LinearLayout meta=new LinearLayout(this);meta.setOrientation(1);LinearLayout.LayoutParams m=new LinearLayout.LayoutParams(0,-2,1);m.leftMargin=dp(14);connection.addView(meta,m);meta.addView(text(peer==null?"Receiver":extraPeers.isEmpty()?"Device "+peer.host:(1+extraPeers.size())+" selected receivers",17,TEXT,true));secureLabel=text("Pairing ready",14,MUTED,false);meta.addView(secureLabel);add(body,connection,12);
@@ -412,6 +416,7 @@ public class MainActivity extends Activity {
         else if(!pending.isEmpty()){cancelButton=button("Discard",false,this::cancelActive);retryButton=button(peer==null?"Pair & resume":"Resume",true,()->{if(peer==null)showSend();else retry();});}
         else{cancelButton=button("Transfers",false,this::showRecent);retryButton=button("Send more",true,this::showSend);}
         controls.addView(retryButton,new LinearLayout.LayoutParams(0,-2,1));LinearLayout.LayoutParams r=new LinearLayout.LayoutParams(0,-2,1);r.leftMargin=dp(12);controls.addView(cancelButton,r);add(body,controls,22);
+        if(!activeSend&&!pending.isEmpty())add(body,option("Hold a file to choose a device","device",this::findNearby),10);
         if(!activeSend&&!pending.isEmpty()&&peer!=null)add(body,button("Pair with receiver again",false,()->{clearRecipients();showSend();}),9);
         refreshActive();
     }
@@ -421,10 +426,11 @@ public class MainActivity extends Activity {
         divider(fileRows);
         for(Staged entry:snapshot){
             LinearLayout row=horizontal();row.setPadding(dp(3),dp(13),dp(3),dp(13));
+            if(!activeSend&&!pending.isEmpty())row.setOnLongClickListener(v->{findNearby();return true;});
             String ext=entry.name.toLowerCase(Locale.ROOT);String glyph=ext.matches(".*\\.(png|jpg|jpeg|webp|gif)$")?"image":ext.matches(".*\\.(mp4|mov|avi|mkv)$")?"video":"file";
             icon(glyph,TEXT,34,row);
             LinearLayout middle=new LinearLayout(this);middle.setOrientation(1);LinearLayout.LayoutParams ml=new LinearLayout.LayoutParams(0,-2,1);ml.leftMargin=dp(15);row.addView(middle,ml);TextView filename=text(entry.name,15,TEXT,true);filename.setMaxLines(2);middle.addView(filename);
-            TextView meta=text("",13,MUTED,false);middle.addView(meta);rowMeta.put(entry,meta);
+            TextView meta=text(bytes(entry.length),13,MUTED,false);middle.addView(meta);rowMeta.put(entry,meta);
             NearGraphic indicator=icon("indicator",MINT,28,row);rowIndicators.put(entry,indicator);add(fileRows,row,0);divider(fileRows);
         }
     }
@@ -451,9 +457,9 @@ public class MainActivity extends Activity {
                 for(Pairing existing:allPeers())if(existing.fingerprint.equals(p.fingerprint)){error("This receiver is already selected.");return;}
                 extraPeers.add(p);addingPeer=false;satisfiedPeers.clear();showSend();return;}
             if(peer!=null&&!peer.encode().equals(p.encode())&&!pending.isEmpty()){
-                new AlertDialog.Builder(this).setTitle("Change receiver?").setMessage("The selected receiver must approve the exact saved files again. Make sure you recognize the device. Your outgoing files are kept.").setPositiveButton("Change",(d,w)->{clearRecipients();peer=p;showSend();}).setNegativeButton("Cancel",null).show();return;
+                new AlertDialog.Builder(this).setTitle("Change receiver?").setMessage("The selected receiver must approve the exact saved files again. Make sure you recognize the device. Your outgoing files are kept.").setPositiveButton("Change",(d,w)->{clearRecipients();peer=p;if(!pending.isEmpty())showActive();else showSend();}).setNegativeButton("Cancel",null).show();return;
             }
-            clearRecipients();peer=p;showSend();
+            clearRecipients();peer=p;if(!pending.isEmpty())showActive();else showSend();
         }catch(Exception e){error("This does not look like a valid NearDrop pairing code.");}
     }
     private List<Pairing> allPeers(){ArrayList<Pairing> list=new ArrayList<>();if(peer!=null)list.add(peer);list.addAll(extraPeers);return list;}
@@ -465,12 +471,11 @@ public class MainActivity extends Activity {
     private void findNearby(){
         final boolean inline=screen.equals("home");
         if(localAddresses().isEmpty()){networkHelp();return;}
-        final AlertDialog looking=new AlertDialog.Builder(this).setTitle("Finding local devices…").setMessage("Searching the current Wi-Fi or hotspot. You can also scan a QR code.").setNegativeButton("Cancel",null).show();
+        final AlertDialog looking=new AlertDialog.Builder(this).setTitle("Finding local devices…").setMessage("Searching the current Wi-Fi or hotspot. They can also scan your sender QR.").setNegativeButton("Cancel",null).show();
         final AtomicBoolean dismissed=new AtomicBoolean(false);looking.setOnCancelListener(d->dismissed.set(true));looking.setOnDismissListener(d->dismissed.set(true));
         discoveryWork.submit(()->{List<Discovery.Nearby> found;try{discoveryLock=multicastLock("NearDrop:Discovery");found=Discovery.scan(2000,dismissed);}catch(Exception e){found=Collections.emptyList();}finally{releaseDiscoveryLock();}
-            final List<Discovery.Nearby> devices=found;ui(()->{if(dismissed.get())return;looking.dismiss();if(inline&&screen.equals("home")){homeNearby=new ArrayList<>(devices);homeScanned=true;nearbyFoundAt=SystemClock.elapsedRealtime();showHome();return;}if(devices.isEmpty()){new AlertDialog.Builder(this).setTitle("No nearby devices found").setMessage("Make sure both devices use the same local network and NearDrop Receive is active. Some hotspots isolate devices. You can also scan a QR code.").setPositiveButton("Scan QR",(d,w)->scanPermission()).setNegativeButton("Close",null).show();return;}
-                String[] labels=new String[devices.size()];for(int j=0;j<devices.size();j++)labels[j]=devices.get(j).name+" • "+devices.get(j).host;
-                new AlertDialog.Builder(this).setTitle("Choose nearby receiver").setItems(labels,(d,w)->enterVerification(devices.get(w))).setNegativeButton("Cancel",null).show();});
+            final List<Discovery.Nearby> devices=found;ui(()->{if(dismissed.get())return;looking.dismiss();if(inline&&screen.equals("home")){homeNearby=new ArrayList<>(devices);homeScanned=true;nearbyFoundAt=SystemClock.elapsedRealtime();showHome();return;}if(devices.isEmpty()){new AlertDialog.Builder(this).setTitle("No nearby devices found").setMessage("Make sure both devices use the same local network and NearDrop Receive is active. Some hotspots isolate devices. They can also scan your sender QR.").setNegativeButton("Close",null).show();return;}
+                chooseReceiver(devices);});
         });
     }
     private void enterVerification(Discovery.Nearby device){
@@ -484,7 +489,7 @@ public class MainActivity extends Activity {
         final String verification=typed==null?null:typed.replace("•","").replace("-","").replace(" ","").trim();if(verification!=null&&!verification.matches("[0-9]{6}")){error("Enter the six digits shown on the receiver.");return;}
         String requestCode=Discovery.sixDigits();final AtomicBoolean aborted=new AtomicBoolean(false);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Confirm on receiver").setMessage("Your request code: "+requestCode+"\nCheck that the receiver displays the same request code, then accept there.").setNegativeButton("Cancel",(d,w)->aborted.set(true)).create();dialog.setOnCancelListener(d->aborted.set(true));dialog.show();
-        discoveryWork.submit(()->{try{if(verification==null){Pairing result=Discovery.connectTrusted(device,trustedStore,deviceName(),requestCode,aborted);ui(()->{dialog.dismiss();if(!aborted.get())applyPair(result.encode());});return;} Discovery.VerifiedConnection result=Discovery.byPin(device,verification,deviceName(),requestCode,aborted,false);
+        discoveryWork.submit(()->{try{if(verification==null){Pairing result=Discovery.connectTrusted(device,trustedStore,deviceName(),requestCode,aborted);ui(()->{dialog.dismiss();if(!aborted.get())applyPair(result.encode());});return;} Discovery.VerifiedConnection result=Discovery.byPin(device,verification,deviceName(),requestCode,aborted);
             ui(()->{dialog.dismiss();if(!aborted.get()){applyPair(result.pairing.encode());if(verification!=null&&trustedStore!=null)new AlertDialog.Builder(this).setTitle("Remember "+result.name+"?").setMessage("Store this verified discovery identity for faster future pairing. Transfers always require recipient approval.").setPositiveButton("Remember",(d,w)->{try{trustedStore.rememberVerified(result);Toast.makeText(this,"Device remembered",Toast.LENGTH_SHORT).show();}catch(Exception e){error("Could not save device identity.");}}).setNegativeButton("Not now",null).show();}});}catch(Exception e){ui(()->{dialog.dismiss();if(!aborted.get())error("Could not pair nearby. Check the receiver code or scan its QR.");});}});
     }
     private boolean askPairConsent(String senderName,String senderHost,String requestCode){return promptConsent("Nearby pairing request",Collections.singletonList(senderName+" • "+senderHost),"Check this request code against the sender screen: "+requestCode+". Only accept if it matches.");}
@@ -505,7 +510,7 @@ public class MainActivity extends Activity {
         if(r==PICK){
             ArrayList<Uri> uris=new ArrayList<>();ClipData clip=data.getClipData();
             if(clip!=null){for(int i=0;i<clip.getItemCount();i++)uris.add(clip.getItemAt(i).getUri());}else if(data.getData()!=null)uris.add(data.getData());
-            if(!uris.isEmpty()) stageAndSend(uris,true);
+            if(!uris.isEmpty()) stageAndSend(uris,false);
         }else if(r==FOLDER_PICK&&data.getData()!=null){
             stageFolder(data.getData());
         }else if(r==PREFERRED_FOLDER&&data.getData()!=null){
@@ -631,7 +636,7 @@ public class MainActivity extends Activity {
         Staged item=new Staged(f,name);synchronized(this){pending.add(item);batch.add(item);if(!persistState()){pending.remove(item);batch.remove(item);f.delete();throw new IOException("Could not save outgoing checkpoint");}}ui(()->refreshActive());
     }
     private void finishStage(boolean autoSend)throws Exception{
-        stagingNow=false;if(autoSend&&peer!=null&&!cancel.get()){ui(()->{if(screen.equals("active"))showActive();});sendPending();}else{paused=true;status("Files prepared • pair and resume when ready");}
+        stagingNow=false;if(autoSend&&peer!=null&&!cancel.get()){ui(()->{if(screen.equals("active"))showActive();});sendPending();}else{paused=true;status("Ready to send");}
     }
     private void retry(){if(activeSend||receivingWanted||pending.isEmpty())return;if(peer==null){showSend();return;}activeSend=true;stagingNow=false;paused=false;discardAfterCancel=false;securePeer=false;speed=0;cancel.set(false);transferStatus="Resuming verified files…";showActive();beginSession("Sending files • tap to monitor");sending.submit(()->{try{sendPending();}catch(Exception e){status(safe(e));}finally{sendEnded();}});}
     private void sendPending()throws Exception{
@@ -695,6 +700,7 @@ public class MainActivity extends Activity {
         receiverWork.submit(()->{
             try{
                 TransferEngine.Receiver r=TransferEngine.listen(ip,receiveDir(),new TransferEngine.Listener(){
+                    public String clipboard(String host,String offer){return receiveClip(host,offer);}
                     public boolean accept(String n,long b){return askConsent(n,b);}
                     public boolean acceptBatch(List<TransferEngine.Offer> offers){return askBatchConsent(offers);}
                     public TransferEngine.DuplicatePolicy duplicate(TransferEngine.Offer offer,File existing){return chooseDuplicate(offer,existing);}
@@ -709,28 +715,210 @@ public class MainActivity extends Activity {
             }catch(Exception e){receivingWanted=false;ui(()->{stopServiceIfIdle();status("Could not start receiver");error(safe(e));});}
         });
     }
-    private void showReceive(Pairing pair){
-        pairText=pair.encode();layout("receive","Receive","");
-        add(body,centered(advertiser==null?"Scan this QR code on the sending device.":"Enter this code on the sending device or scan the QR.",15,MUTED,false),4);
-        LinearLayout qrPanel=new LinearLayout(this);qrPanel.setOrientation(1);qrPanel.setGravity(Gravity.CENTER);qrPanel.setPadding(dp(14),dp(16),dp(14),dp(16));qrPanel.setBackground(bg(PANEL,24,0));
-        try{int pixels=768;com.google.zxing.common.BitMatrix matrix=new QRCodeWriter().encode(pairText,BarcodeFormat.QR_CODE,pixels,pixels);Bitmap bmp=Bitmap.createBitmap(pixels,pixels,Bitmap.Config.ARGB_8888);int[] buffer=new int[pixels*pixels];
-            for(int y=0;y<pixels;y++)for(int x=0;x<pixels;x++)buffer[y*pixels+x]=matrix.get(x,y)?0xff000000:0xffffffff;
-            bmp.setPixels(buffer,0,pixels,0,0,pixels,pixels);ImageView iv=new ImageView(this);iv.setImageBitmap(bmp);iv.setBackground(bg(0xffffffff,6,0));iv.setPadding(dp(7),dp(7),dp(7),dp(7));iv.setContentDescription("NearDrop pairing QR code");int qrSize=Math.min(dp(226),Math.max(dp(144),dp(getResources().getConfiguration().screenWidthDp-76)));LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(qrSize,qrSize);params.gravity=Gravity.CENTER;qrPanel.addView(iv,params);
-        }catch(Exception e){add(qrPanel,centered(advertiser==null?"Pairing unavailable. Restart Receive.":"QR unavailable. Use the six digits instead.",14,RED,false),8);}
-        Discovery.Advertiser advertised=advertiser;
-        if(advertised!=null){
-            TextView pin=centered(advertised.pin(),34,TEXT,true);
-            pin.setLetterSpacing(.14f);
-            pin.setFontFeatureSettings("tnum");
-            pin.setSingleLine();
-            pin.setAutoSizeTextTypeUniformWithConfiguration(18,34,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-            qrPanel.addView(pin,0,new LinearLayout.LayoutParams(-1,dp(56)));
-            add(qrPanel,actionRow("Copy code","copy",false,()->copyPair(advertised.pin())),10);
+    private volatile Discovery.Advertiser invitation;
+    private volatile int inviteEpoch;
+    private WifiManager.MulticastLock inviteLock;
+    private void endInvite(){
+        inviteEpoch++;
+        Discovery.Advertiser a=invitation;invitation=null;
+        if(a!=null)a.close();
+        if(inviteLock!=null&&inviteLock.isHeld())inviteLock.release();
+        inviteLock=null;
+    }
+    private void startInvite(LinearLayout panel){
+        List<InetAddress> addresses=localAddresses();
+        if(addresses.isEmpty()){
+            add(panel,button("Connect to Wi-Fi",false,this::networkHelp),8);
+            add(panel,button("Refresh",false,()->{if("active".equals(screen))showActive();else showSend();}),8);
+            return;
         }
-        add(body,qrPanel,16);
-        add(body,text("Compare the confirmation digits before approving any files.",14,MUTED,false),16);
-        add(body,button("Stop receiving",false,this::stopReceive),14);
-        addProgress();status("Waiting for sender…");add(body,button("View received files",false,this::showRecent),10);
+        int epoch=inviteEpoch;
+        TextView caption=centered("Creating sender code…",15,MUTED,false);
+        add(panel,caption,0);
+        inviteLock=multicastLock("NearDrop:Sender");
+        discoveryWork.submit(()->{
+            try{
+                Discovery.Advertiser a=Discovery.invite(addresses.get(0),deviceName(),
+                    (n,h,c)->approveJoin(epoch,n,h,c),p->ui(()->{
+                        if(epoch==inviteEpoch&&("send".equals(screen)||"active".equals(screen)))applyPair(p.encode());
+                    }));
+                if(epoch!=inviteEpoch){a.close();return;}
+                String payload=a.invitation();
+                Bitmap bitmap=null;
+                try{
+                    int side=640;
+                    com.google.zxing.common.BitMatrix bits=new QRCodeWriter().encode(payload,BarcodeFormat.QR_CODE,side,side);
+                    int[] pixels=new int[side*side];
+                    for(int y=0;y<side;y++)for(int x=0;x<side;x++)pixels[y*side+x]=bits.get(x,y)?Color.BLACK:Color.WHITE;
+                    bitmap=Bitmap.createBitmap(pixels,side,side,Bitmap.Config.ARGB_8888);
+                }catch(Exception ignored){}
+                final Bitmap image=bitmap;
+                runOnUiThread(()->{
+                    if(destroyed||epoch!=inviteEpoch){a.close();return;}
+                    invitation=a;
+                    caption.setText(image==null?"Enter this code on Receive.":"On the other device, open Receive and scan this QR.");
+                    if(image!=null){
+                        ImageView qr=new ImageView(this);qr.setImageBitmap(image);qr.setContentDescription("Sender QR code");
+                        int side=Math.min(dp(216),getResources().getDisplayMetrics().widthPixels-dp(84));
+                        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(side,side);
+                        lp.gravity=Gravity.CENTER;lp.topMargin=dp(12);panel.addView(qr,lp);
+                    }
+                    TextView code=centered(a.pin(),30,TEXT,true);code.setLetterSpacing(.15f);
+                    code.setOnClickListener(v->copyPair(a.pin()));add(panel,code,10);
+                    Motion.enter(panel);
+                });
+            }catch(Exception e){ui(()->caption.setText("Couldn’t create a code. Check Wi-Fi or find a receiver below."));}
+        });
+    }
+    private boolean approveJoin(int epoch,String name,String host,String digits){
+        CompletableFuture<Boolean> ok=new CompletableFuture<>();
+        ui(()->{
+            if(epoch!=inviteEpoch||!hasWindowFocus()){ok.complete(false);return;}
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Connect to "+name+"?")
+                .setMessage(host+" • Match "+digits+" on the receiving device.")
+                .setPositiveButton("Connect",(d,w)->ok.complete(true))
+                .setNegativeButton("Decline",null).show();
+            dialog.setOnDismissListener(d->ok.complete(false));
+            ok.whenComplete((v,e)->ui(dialog::dismiss));
+        });
+        try{return ok.get(24,TimeUnit.SECONDS)&&epoch==inviteEpoch;}
+        catch(Exception e){ok.complete(false);return false;}
+    }
+    private void rings(LinearLayout target,List<Discovery.Nearby> devices,java.util.function.Consumer<Discovery.Nearby> select){
+        target.removeAllViews();
+        for(int base=0;base<Math.max(1,devices.size());base+=4){
+            Radar radar=new Radar(this,accentText());
+            for(int i=base;i<Math.min(base+4,devices.size());i++){
+                Discovery.Nearby device=devices.get(i);
+                LinearLayout tile=card();tile.setPadding(dp(4),dp(6),dp(4),dp(6));tile.setGravity(Gravity.CENTER);
+                icon("device",accentText(),28,tile);
+                TextView name=centered(device.name,13,TEXT,true);name.setMaxLines(2);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                add(tile,name,3);tile.setContentDescription(device.name+" "+device.host);
+                tile.setFocusable(true);tile.setOnClickListener(v->select.accept(device));Motion.press(tile);
+                radar.addView(tile,new FrameLayout.LayoutParams(dp(100),-2));
+            }
+            target.addView(radar,new LinearLayout.LayoutParams(-1,dp(260)));
+        }
+        Motion.enter(target);
+    }
+    private void chooseReceiver(List<Discovery.Nearby> devices){
+        Dialog dialog=new Dialog(this);
+        LinearLayout content=card();add(content,centered("Choose a receiver",20,TEXT,true),0);
+        LinearLayout list=new LinearLayout(this);list.setOrientation(1);
+        rings(list,devices,d->{dialog.dismiss();enterVerification(d);});
+        add(content,list,12);
+        add(content,button("Cancel",false,dialog::dismiss),10);
+        ScrollView scroll=new ScrollView(this);scroll.addView(content);
+        dialog.setContentView(scroll);dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        dialog.show();dialog.getWindow().setLayout(Math.min(dp(420),getResources().getDisplayMetrics().widthPixels-dp(24)),-2);
+        Motion.enter(content);
+    }
+    private void showReceive(Pairing pair){
+        layout("receive","Receive","");
+        TextView caption=centered("Looking for senders on your Wi-Fi…",15,MUTED,false);
+        add(body,caption,0);
+        LinearLayout radar=new LinearLayout(this);radar.setOrientation(1);add(body,radar,6);
+        rings(radar,Collections.emptyList(),d->{});
+        add(body,button("Scan sender QR",true,this::scanPermission),14);
+        add(body,option("Enter sender code","device",()->senderCode(null)),8);
+        if(advertiser!=null)add(body,centered("For a sender who selected you • "+advertiser.pin(),14,MUTED,false),16);
+        addProgress();status("Ready to connect");
+        add(body,button("Stop receiving",false,this::stopReceive),12);
+        Runnable scan=new Runnable(){
+            String previous="";
+            public void run(){
+                if(!radar.isAttachedToWindow()||!receivingWanted)return;
+                discoveryWork.submit(()->{
+                    try{
+                        List<Discovery.Nearby> found=Discovery.senders(1350);
+                        StringBuilder key=new StringBuilder();
+                        for(Discovery.Nearby d:found)key.append(d.fingerprint);
+                        ui(()->{
+                            if(!radar.isAttachedToWindow())return;
+                            caption.setText(found.isEmpty()?"Open Send nearby or scan the sender’s QR.":"Tap a sender or scan their QR.");
+                            if(!key.toString().equals(previous)){previous=key.toString();rings(radar,found,MainActivity.this::senderCode);}
+                        });
+                    }catch(Exception ignored){ui(()->caption.setText("Scan the sender’s QR to connect."));}
+                    radar.postDelayed(this,3500);
+                });
+            }
+        };
+        radar.post(scan);
+    }
+    private void senderCode(Discovery.Nearby device){
+        EditText code=MobileUi.pin(this,TEXT,MUTED,BG,accentText());
+        new AlertDialog.Builder(this).setTitle(device==null?"Sender code":device.name).setView(code)
+            .setPositiveButton("Connect",(d,w)->joinSender(device,code.getText().toString())).setNegativeButton("Cancel",null).show();
+    }
+    private void joinSender(Discovery.Nearby device,String code){
+        TransferEngine.Receiver r=receiver;
+        if(r==null||!receivingWanted)return;
+        if(!code.startsWith("NDS1|")&&!code.matches("[0-9]{6}")){error("Scan a NearDrop sender QR or enter six digits.");return;}
+        AtomicBoolean canceled=new AtomicBoolean();
+        String request=Discovery.sixDigits();
+        AlertDialog wait=new AlertDialog.Builder(this).setTitle("Confirm on the sender").setMessage("Compare this code on both devices: "+request)
+            .setNegativeButton("Cancel",(d,w)->canceled.set(true)).setOnCancelListener(d->canceled.set(true)).show();
+        discoveryWork.submit(()->{
+            try{
+                Discovery.join(r.pairing(),deviceName(),device,code,request,canceled);
+                ui(()->{wait.dismiss();if(receiver==r&&!canceled.get())status("Connected • waiting for files");});
+            }catch(Exception e){ui(()->{wait.dismiss();if(receiver==r&&!canceled.get())error("Couldn’t connect. Check the network and sender code.");});}
+        });
+    }
+    private String clipboardValue(){
+        ClipData data=getSystemService(android.content.ClipboardManager.class).getPrimaryClip();
+        if(data==null||data.getItemCount()==0)return null;
+        CharSequence text=data.getItemAt(0).getText();
+        return text==null||text.length()==0?null:text.toString();
+    }
+    private void copyLinked(String text){
+        getSystemService(android.content.ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NearDrop",text));
+    }
+    private String receiveClip(String host,String offer){
+        CompletableFuture<String> result=new CompletableFuture<>();
+        ui(()->{
+            if(!receivingWanted||!hasWindowFocus()||!"receive".equals(screen)){result.complete(null);return;}
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle(offer==null?"Share clipboard with "+host+"?":"Copy text from "+host+"?")
+                .setMessage(offer==null?"Share the current plain text once. Check for passwords or private information.":offer)
+                .setPositiveButton(offer==null?"Share once":"Copy",(d,w)->{
+                    if(!receivingWanted||result.isDone())return;
+                    try{
+                        if(offer!=null)copyLinked(offer);
+                        result.complete(offer==null?clipboardValue():"");
+                    }catch(Exception e){result.complete(null);}
+                }).setNegativeButton("Decline",null).show();
+            dialog.setOnDismissListener(d->result.complete(null));
+            result.whenComplete((v,e)->ui(dialog::dismiss));
+        });
+        try{return result.get(60,TimeUnit.SECONDS);}catch(Exception e){result.complete(null);return null;}
+    }
+    private void clipboardMenu(){
+        if(activeSend||receivingWanted){error("Finish the active transfer first.");return;}
+        if(peer==null){showSend();Toast.makeText(this,"Connect one device to share copied text",Toast.LENGTH_LONG).show();return;}
+        if(!extraPeers.isEmpty()){error("Choose just one receiver for clipboard sharing.");return;}
+        Pairing destination=peer;
+        new AlertDialog.Builder(this).setTitle("Clipboard • "+destination.host)
+            .setItems(new String[]{"Send copied text","Get copied text"},(d,which)->{
+                String offer=which==0?clipboardValue():null;
+                if(which==0&&offer==null){error("Copy some plain text first.");return;}
+                Runnable exchange=()->{
+                    Toast.makeText(this,"Approve on the other device",Toast.LENGTH_SHORT).show();
+                    sending.submit(()->{
+                        try{
+                            String reply=TransferEngine.clipboard(destination,offer);
+                            ui(()->{
+                                if(destination!=peer)return;
+                                if(offer==null)new AlertDialog.Builder(this).setTitle("Copy received text?").setMessage(reply)
+                                    .setPositiveButton("Copy",(v,w)->copyLinked(reply)).setNegativeButton("Cancel",null).show();
+                                else Toast.makeText(this,"Copied on the other device",Toast.LENGTH_SHORT).show();
+                            });
+                        }catch(Exception e){ui(()->error("Clipboard unavailable. Check approval, pairing and the 64 KiB text limit."));}
+                    });
+                };
+                if(offer==null)exchange.run();
+                else new AlertDialog.Builder(this).setTitle("Send to "+destination.host+"?").setMessage(offer)
+                    .setPositiveButton("Send",(v,w)->exchange.run()).setNegativeButton("Cancel",null).show();
+            }).show();
     }
     private void copyPair(String value){
         ClipData clip=ClipData.newPlainText("NearDrop pairing",value);if(Build.VERSION.SDK_INT>=33){android.os.PersistableBundle extras=new android.os.PersistableBundle();extras.putBoolean("android.content.extra.IS_SENSITIVE",true);clip.getDescription().setExtras(extras);}((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);Toast.makeText(this,"Full pairing code copied",Toast.LENGTH_SHORT).show();
@@ -786,6 +974,13 @@ public class MainActivity extends Activity {
                 choices.setVisibility(opening?View.VISIBLE:View.GONE);
                 if(opening)Motion.enter(choices);
             });
+            title.setOnLongClickListener(v->{
+                if(activeSend||!pending.isEmpty()){error("Finish your pending transfer first.");return true;}
+                clearRecipients();
+                stageAndSend(Collections.singletonList(ReceivedProvider.uri(this,relativeReceived(f))),false);
+                findNearby();
+                return true;
+            });
             add(c,title,0);
             add(c,choices,0);
             add(body,c,10);
@@ -797,10 +992,6 @@ public class MainActivity extends Activity {
             add(c,button("Open file",false,()->openReceived(f,false)),8);add(c,button("Share file",false,()->openReceived(f,true)),8);
             add(c,button("Delete local copy",false,()->new AlertDialog.Builder(this).setTitle("Delete this received file?").setPositiveButton("Delete",(d,w)->{if(f.delete())showRecent();else error("Could not delete file.");}).setNegativeButton("Cancel",null).show()),8);
         }
-    }
-    private void openCast(){
-        if(activeSend||receivingWanted){error("Finish the file transfer before opening Cast.");return;}
-        startActivity(new Intent(this,CastActivity.class));
     }
     private void showTrustedDevices(){
         layout("trusted","Trusted devices","Verified identities speed up pairing. Every transfer still requires fresh approval.");
@@ -827,7 +1018,7 @@ public class MainActivity extends Activity {
         layout("updates","Check for updates","NearDrop contacts GitHub only during this requested check. No automatic installation.");
         TextView report=text("Checking published releases…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
         discoveryWork.submit(()->{try{
-            UpdateManager.Release release=UpdateManager.check("0.4.3","universal.apk");updateRelease=release;
+            UpdateManager.Release release=UpdateManager.check("0.4.4","universal.apk");updateRelease=release;
             ui(()->{if(!screen.equals("updates"))return;report.setText(release.isNewer?"New version "+release.version+(release.prerelease?" (test release)":"")+"\n\nSHA-256: "+release.sha256:"NearDrop is up to date with the latest release available.");
                 if(release.isNewer)add(c,button("Open release download",true,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(release.downloadUrl.toString())));}catch(Exception e){error("No browser can open the download.");}}),12);if(release.isNewer)add(c,button("Verify downloaded APK",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,VERIFY_APK);}),8);});
         }catch(Exception e){ui(()->{if(screen.equals("updates"))report.setText("Update check unavailable. Internet access is optional for NearDrop.\n"+safe(e));});}});
@@ -979,26 +1170,42 @@ public class MainActivity extends Activity {
         if(checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{Manifest.permission.CAMERA},CAMERA_PERMISSION);return;}showScanner();
     }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){
-        super.onRequestPermissionsResult(request,permissions,grants);if(request==CAMERA_PERMISSION){if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)showScanner();else error("Camera access was denied. You can paste the pairing code instead.");}
+        super.onRequestPermissionsResult(request,permissions,grants);if(request==CAMERA_PERMISSION){if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)showScanner();else error("Camera access was denied. Enter the sender’s six digits instead.");}
     }
     private void showScanner(){
-        final CameraScanner surface=new CameraScanner(this);final AlertDialog dlg=new AlertDialog.Builder(this).setTitle("Scan NearDrop QR").setView(surface).setNegativeButton("Cancel",null).create();
-        surface.result=code->{dlg.dismiss();applyPair(code);};dlg.setOnDismissListener(d->surface.release());dlg.show();
-        if(dlg.getWindow()!=null)dlg.getWindow().setLayout(-1,-2);
+        if(!receivingWanted||receiver==null)return;
+        CameraScanner surface=new CameraScanner(this);
+        Dialog dlg=new Dialog(this);
+        LinearLayout content=card();
+        add(content,heading("Scan sender QR",22),0);
+        add(content,text("Open Send on the other device. Fit the entire QR inside the frame.",15,MUTED,false),6);
+        FrameLayout frame=new FrameLayout(this);
+        frame.setBackground(bg(accentText(),16,0));frame.setPadding(dp(3),dp(3),dp(3),dp(3));
+        frame.addView(surface,new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,Math.min(dp(360),getResources().getDisplayMetrics().heightPixels/2));
+        lp.topMargin=dp(16);content.addView(frame,lp);
+        add(content,button("Enter six digits instead",false,()->{dlg.dismiss();senderCode(null);}),14);
+        add(content,button("Cancel",false,dlg::dismiss),6);
+        ScrollView scroll=new ScrollView(this);scroll.addView(content);dlg.setContentView(scroll);
+        dlg.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+        surface.result=code->{dlg.dismiss();joinSender(null,code);};
+        dlg.setOnDismissListener(d->surface.release());dlg.show();
+        dlg.getWindow().setLayout(Math.min(dp(440),getResources().getDisplayMetrics().widthPixels-dp(24)),-2);
+        Motion.enter(content);
     }
     private class CameraScanner extends SurfaceView implements SurfaceHolder.Callback,Camera.PreviewCallback{
         Camera camera;java.util.function.Consumer<String> result;AtomicBoolean busy=new AtomicBoolean(),closed=new AtomicBoolean();ExecutorService decoder=Executors.newSingleThreadExecutor();
         CameraScanner(Context c){super(c);setLayoutParams(new LinearLayout.LayoutParams(-1,dp(360)));getHolder().addCallback(this);}
         public void surfaceCreated(SurfaceHolder h){
             try{camera=Camera.open();Camera.Parameters p=camera.getParameters();List<String> focus=p.getSupportedFocusModes();if(focus!=null&&focus.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE))p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
-                p.setPreviewFormat(android.graphics.ImageFormat.NV21);camera.setParameters(p);camera.setDisplayOrientation(90);camera.setPreviewDisplay(h);camera.setPreviewCallback(this);camera.startPreview();
-            }catch(Exception e){release();ui(()->error("Camera unavailable. Paste the pairing code instead."));}
+                p.setPreviewFormat(android.graphics.ImageFormat.NV21);camera.setParameters(p);Camera.CameraInfo info=new Camera.CameraInfo();Camera.getCameraInfo(0,info);camera.setDisplayOrientation((info.orientation-getWindowManager().getDefaultDisplay().getRotation()*90+360)%360);camera.setPreviewDisplay(h);camera.setPreviewCallback(this);camera.startPreview();
+            }catch(Exception e){release();ui(()->error("Camera unavailable. Enter the sender code instead."));}
         }
         public void surfaceChanged(SurfaceHolder h,int f,int w,int t){}
         public void surfaceDestroyed(SurfaceHolder h){release();}
         public void onPreviewFrame(byte[] data,Camera cam){
             if(closed.get()||!busy.compareAndSet(false,true))return;
-            Camera.Size s=cam.getParameters().getPreviewSize();final int w=s.width,h=s.height;final byte[] snapshot=data.clone();
+            Camera.Size s=cam.getParameters().getPreviewSize();final int w=s.width,h=s.height;final byte[] snapshot=Arrays.copyOf(data,w*h);
             try{decoder.submit(()->{try{
                 PlanarYUVLuminanceSource src=new PlanarYUVLuminanceSource(snapshot,w,h,0,0,w,h,false);
                 MultiFormatReader reader=new MultiFormatReader();Map<DecodeHintType,Object> hints=new EnumMap<>(DecodeHintType.class);hints.put(DecodeHintType.POSSIBLE_FORMATS,Collections.singletonList(BarcodeFormat.QR_CODE));hints.put(DecodeHintType.TRY_HARDER,true);
@@ -1011,7 +1218,7 @@ public class MainActivity extends Activity {
     private void error(String s){if(!destroyed)new AlertDialog.Builder(this).setTitle("NearDrop").setMessage(s).setPositiveButton("OK",null).show();}
     private void ui(Runnable r){runOnUiThread(()->{if(!destroyed)r.run();});}
     @Override public void onDestroy(){
-        destroyed=true;cancel.set(true);receivingWanted=false;closeAdvertiser();releaseDiscoveryLock();if(approval!=null)approval.countDown();TransferService.stopCallback=null;TransferService.finish(this);
+        destroyed=true;endInvite();cancel.set(true);receivingWanted=false;closeAdvertiser();releaseDiscoveryLock();if(approval!=null)approval.countDown();TransferService.stopCallback=null;TransferService.finish(this);
         TransferEngine.Receiver r=receiver;receiver=null;if(r!=null)try{r.close();}catch(Exception ignored){}
         sending.shutdownNow();receiverWork.shutdownNow();saving.shutdownNow();discoveryWork.shutdownNow();super.onDestroy();
     }

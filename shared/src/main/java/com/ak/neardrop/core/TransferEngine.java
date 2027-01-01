@@ -17,6 +17,8 @@ import javax.net.ssl.*;
 public final class TransferEngine {
     public interface Listener {
         boolean accept(String name,long bytes);
+        // A null offer requests text. Null response always declines.
+        default String clipboard(String host,String offer){return null;}
         default boolean acceptBatch(List<Offer> offers){for(Offer offer:offers)if(!accept(offer.name,offer.bytes))return false;return true;}
         /** Called after consent, only for a different existing regular file. */
         default DuplicatePolicy duplicate(Offer offer,File existing){return DuplicatePolicy.RENAME;}
@@ -25,7 +27,30 @@ public final class TransferEngine {
         void completed(String name,File file);
         void status(String message);
     }
-    public enum DuplicatePolicy {RENAME,SKIP,REPLACE}
+    private static final String CLIP="NEARDROP-CLIP-1";
+    private static byte[] clipBytes(String text)throws IOException{
+        if(text==null||text.isEmpty()||text.length()>65536)throw new IOException("Clipboard empty or too large");
+        byte[] data=text.getBytes(StandardCharsets.UTF_8);
+        if(data.length>65536)throw new IOException("Clipboard limit is 64 KiB");
+        return data;
+    }
+    private static String readClip(DataInputStream in)throws IOException{
+        int n=in.readInt();
+        if(n<1||n>65536)throw new IOException("Invalid clipboard length");
+        byte[] bytes=new byte[n];in.readFully(bytes);
+        return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+    }
+    /** Explicit exchange over the existing paired channel. Null requests a copy. */
+    public static String clipboard(Pairing pair,String text)throws Exception{
+        byte[] data=text==null?null:clipBytes(text);
+        return connect(pair,null,(in,out)->{
+            out.writeUTF(CLIP);out.writeUTF(pair.token);out.writeBoolean(data!=null);
+            if(data!=null){out.writeInt(data.length);out.write(data);}
+            out.flush();
+            if(in.readUnsignedByte()!=OK)throw new IOException("Clipboard declined or pairing expired");
+            return data==null?readClip(in):"";
+        });
+    }    public enum DuplicatePolicy {RENAME,SKIP,REPLACE}
     private static final String V4_BATCH="NEARDROP-BATCH-2",V4_GRANTED="NEARDROP-GRANTED-2";
     private static final String MAGIC="NEARDROP-1", BATCH_MAGIC="NEARDROP-BATCH-1", GRANTED_MAGIC="NEARDROP-GRANTED-1";
     private static final int MAX_BATCH=100,MAX_GRANTS=128,MAX_STREAMS=3;
@@ -157,10 +182,24 @@ public final class TransferEngine {
         private boolean authenticated(DataInputStream in)throws IOException{
             String secret=in.readUTF();return Pairing.hex64(secret)&&MessageDigest.isEqual(unhex(pairing.token),unhex(secret))&&!closing&&System.currentTimeMillis()<expires;
         }
+        private final AtomicBoolean clipBusy=new AtomicBoolean();
         private void handle(SSLSocket socket)throws IOException{
             DataInputStream in=new DataInputStream(new BufferedInputStream(socket.getInputStream(),BUFFER));
             DataOutputStream out=new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(),BUFFER));
             String protocol=in.readUTF();
+            if(CLIP.equals(protocol)){
+                if(!authenticated(in)||!clipBusy.compareAndSet(false,true)){answer(out,REJECT);return;}
+                try{
+                    String offer=in.readBoolean()?readClip(in):null;
+                    String result=listener.clipboard(socket.getInetAddress().getHostAddress(),offer);
+                    if(closing||result==null){answer(out,REJECT);return;}
+                    byte[] reply=offer==null?clipBytes(result):null;
+                    out.writeByte(OK);
+                    if(reply!=null){out.writeInt(reply.length);out.write(reply);}
+                    out.flush();
+                }finally{clipBusy.set(false);}
+                return;
+            }
             boolean v4=V4_BATCH.equals(protocol)||V4_GRANTED.equals(protocol);
             if(!v4&&!MAGIC.equals(protocol)&&!BATCH_MAGIC.equals(protocol)&&!GRANTED_MAGIC.equals(protocol)){answer(out,REJECT);return;}
             if(!authenticated(in)){answer(out,REJECT);return;}
@@ -231,15 +270,25 @@ public final class TransferEngine {
                 try(RandomAccessFile f=store.open(p.part);RandomAccessFile hashes=store.open(p.journal)){
                     if(f.length()!=p.verified||hashes.length()!=ChunkPlan.count(p.verified,m.chunk)*32L)throw new IOException("Resume files changed");
                     f.seek(p.verified);hashes.seek(hashes.length());byte[] b=new byte[m.chunk],actual=new byte[32];
+                    // Batch durable writes, but commit pending hashes on pause or disconnect.
+                    ByteArrayOutputStream journal=new ByteArrayOutputStream();
+                    long checkpoint=p.verified;
+                    MessageDigest md=digest();
+                    try{
                     while(p.verified<m.size){
                         long offset=in.readLong();int n=in.readInt();
                         if(offset!=p.verified||n!=ChunkPlan.length(m.size,m.chunk,offset)||n<=0||n>b.length)throw new IOException("Invalid chunk");
-                        in.readFully(actual);in.readFully(b,0,n);MessageDigest md=digest();md.update(b,0,n);
+                        in.readFully(actual);in.readFully(b,0,n);md.update(b,0,n);
                         if(!MessageDigest.isEqual(actual,md.digest()))throw new IOException("Chunk hash mismatch");
-                        f.write(b,0,n);store.record(p,f,hashes,actual,n);listener.progress(m.name,p.verified,m.size);
+                        f.write(b,0,n);
+                        journal.write(actual);p.verified+=n;
+                        if(p.verified-checkpoint>=8L*1024*1024){
+                            store.commit(p,f,hashes,journal);checkpoint=p.verified;
+                        }
+                        listener.progress(m.name,p.verified,m.size);
                         if(closing)throw new InterruptedIOException("Receiver stopped");
                     }
-                    f.getFD().sync();
+                    }finally{store.commit(p,f,hashes,journal);}
                 }
                 if(!MessageDigest.isEqual(fileHash(p.part.toFile(),null),m.hash)){store.reset(p);known.remove(m.id,p);answer(out,ERROR);throw new IOException("File hash mismatch");}
                 File destination;
@@ -310,13 +359,13 @@ public final class TransferEngine {
             long offset=in.readLong();if(!ChunkPlan.validOffset(m.size,m.chunk,offset))throw new IOException("Invalid resume offset");
             listener.status(offset>0?"Resuming "+m.name:"Sending "+m.name);listener.progress(m.name,offset,m.size);
             try(RandomAccessFile f=new RandomAccessFile(p.source.file,"r")){
-                f.seek(offset);byte[] b=new byte[m.chunk];
+                f.seek(offset);byte[] b=new byte[m.chunk];MessageDigest md=digest();
                 while(offset<m.size){
-                    checkCancelled(cancelled);int n=ChunkPlan.length(m.size,m.chunk,offset);f.readFully(b,0,n);MessageDigest md=digest();md.update(b,0,n);
+                    checkCancelled(cancelled);int n=ChunkPlan.length(m.size,m.chunk,offset);f.readFully(b,0,n);md.update(b,0,n);
                     out.writeLong(offset);out.writeInt(n);out.write(md.digest());
                     if(adaptive==null)out.write(b,0,n);
-                    else for(int pos=0;pos<n;){int amount=Math.min(adaptive.window(),n-pos);long start=System.nanoTime();out.write(b,pos,amount);out.flush();adaptive.observeWrite(amount,Math.max(1,System.nanoTime()-start));pos+=amount;checkCancelled(cancelled);}
-                    out.flush();offset+=n;listener.progress(m.name,offset,m.size);
+                    else for(int pos=0;pos<n;){int amount=Math.min(adaptive.window(),n-pos);long start=System.nanoTime();out.write(b,pos,amount);adaptive.observeWrite(amount,Math.max(1,System.nanoTime()-start));pos+=amount;checkCancelled(cancelled);}
+                    offset+=n;listener.progress(m.name,offset,m.size);
                 }
             }
             out.flush();checkCancelled(cancelled);

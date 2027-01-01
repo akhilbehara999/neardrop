@@ -124,8 +124,8 @@ public final class DiscoverySmoke {
             approve.set(true);
             String pin=advertiser.pin();
             require(pin.matches("[0-9]{6}"),"six digits");
-            try{Discovery.byPin(candidate,pin.equals("000000")?"000001":"000000","Sender Test",senderCode,null,false);throw new AssertionError("wrong PIN accepted");}catch(java.io.IOException expected){}
-            Pairing paired = Discovery.byPin(null,pin,"Sender Test",senderCode,null,false).pairing;
+            try{Discovery.byPin(candidate,pin.equals("000000")?"000001":"000000","Sender Test",senderCode,null);throw new AssertionError("wrong PIN accepted");}catch(java.io.IOException expected){}
+            Pairing paired = Discovery.byPin(null,pin,"Sender Test",senderCode,null).pairing;
             require(prompts.get() == 2 && rightCode.get(), "explicit allow callback");
             require(paired.encode().equals(receiver.pairing().encode()), "approved TLS did not return transfer pairing");
             File input = File.createTempFile("nd-discovery-fixture", ".dat");

@@ -19,7 +19,7 @@ The builder needs Bash, Python 3/Pillow, curl, dpkg-deb, sha256sum, and Debian-c
 The packaging test verifies the PE/NSIS archive and byte-exact payload; it does not execute Windows code. Before a stable release, test on Windows 10 and 11 (x64):
 1. Fresh install under a non-admin user, check Start menu launch and no Java setup.
 2. Right-click files with spaces, Unicode Telugu, ampersands and percent signs; confirm exactly the selected path is queued; launch a second Explorer request while app runs; no automatic transfer.
-3. Re-open while an active transfer or casting session runs; verify the request is deferred until idle.
+3. Re-open while an active transfer runs; verify the request is deferred until idle.
 4. Try installer/uninstaller while NearDrop is running (must ask to close); close then install.
 5. Test update/repair, uninstall, Start menu/context menu cleanup and confirm output files/receipts are preserved.
 6. Test real LAN/hotspot, private firewall prompt and peer interoperability. Do not disable the firewall.

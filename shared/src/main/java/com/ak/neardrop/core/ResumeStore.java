@@ -110,9 +110,15 @@ final class ResumeStore implements Closeable {
         if(Files.exists(p,NOFOLLOW_LINKS)&&!Files.isRegularFile(p,NOFOLLOW_LINKS))throw new IOException("Unsafe resume file");
         return new RandomAccessFile(p.toFile(),"rw");
     }
-    void record(State s,RandomAccessFile data,RandomAccessFile hashes,byte[] chunkHash,int length)throws IOException{
+    void commit(State s,RandomAccessFile data,RandomAccessFile hashes,ByteArrayOutputStream pending)throws IOException{
         // Data reaches stable storage before its journal record.
-        data.getFD().sync();hashes.write(chunkHash);hashes.getFD().sync();s.verified+=length;touch(s);
+        if(pending.size()==0)return;
+        data.getFD().sync();
+        byte[] records=pending.toByteArray();
+        pending.reset();
+        hashes.write(records);
+        hashes.getFD().sync();
+        touch(s);
     }
     private void touch(State s)throws IOException{
         Files.setLastModifiedTime(s.meta,java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis()));

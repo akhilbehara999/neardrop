@@ -30,8 +30,8 @@ final class PinExchange {
     }
 
     static void verify(DataInputStream in, DataOutputStream out, boolean receiver,
-                       String pin, String fingerprint, boolean cast) throws IOException {
-        String context = (cast ? "/cast/" : "/files/") + fingerprint;
+                       String pin, String fingerprint) throws IOException {
+        String context = "/files/" + fingerprint;
         String peer = (receiver ? "sender" : "receiver") + context;
         JPAKEParticipant local = new JPAKEParticipant((receiver ? "receiver" : "sender") + context, pin.toCharArray());
         try {

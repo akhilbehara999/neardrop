@@ -1,11 +1,12 @@
-# NearDrop 0.4.2 preview
+# NearDrop 0.4.4 preview
 
-NearDrop shares files and screens between nearby Windows and Android devices over Wi-Fi or a hotspot.
+NearDrop shares files and clipboard text between nearby Windows and Android devices over Wi-Fi or a hotspot.
 
-Use **0.4.2 on both devices** for six-digit pairing. Windows includes a native file picker, compact navigation and a transfer footer that closes on completion.
+Use **0.4.4 on both devices** for six-digit pairing. Windows includes a native file picker, compact navigation and a transfer footer that closes on completion.
 
-- **Files** — Open Receive and click Start receiving. In Send, enter the six digits and click Pair.
-- **Cast** — Select Watch a screen on the viewer. Enter the viewer’s six digits in Cast on the sharing device and select Share.
+- **Send** opens a QR invitation. On the other device, open **Receive** and scan it on Android or import the QR image on Windows. Alternatively, select a sender on the radar and enter the six digits shown on Send.
+- **Choose a device** by holding a file in the outgoing queue. The picker shows nearby devices running Receive. The whole selection is sent after pairing and confirmation. A long press on an Android received file prepares a new transfer.
+- **Clipboard** works with one paired receiver. In Send, choose Clipboard to send copied text or request text from the receiver. Keep Receive in the foreground. Confirm each operation. Only plain text up to 64 KiB is supported. No background clipboard monitoring.
 - **Confirm** — Compare the confirmation digits on both screens before approving. You only type the first code. If discovery is blocked, scan or import the QR instead. Keep codes and QR images private.
 
 [Previous release • 0.4.1 and SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.1-preview.1)
@@ -18,7 +19,7 @@ To build the separate Android preview, set `NEARDROP_PREVIEW=1` with a dedicated
 
 ## Previous release • 0.4.0
 
-NearDrop is an experimental offline-first file sharing utility for Android and Windows. The v0.4.0 preview includes the refreshed interface and expanded transfer features and screen casting. This is a production candidate, not a certified stable release. The six pinned Maven dependencies returned no listed advisories in the 2027-01-01 OSV scan after upgrading Bouncy Castle to 1.87; see [security scan](docs/qa/security-scan.md). Physical Android/Windows device and hotspot testing remain pending.
+NearDrop is an experimental offline-first file sharing utility for Android and Windows. The v0.4.0 preview includes the refreshed interface and expanded transfer features. This is a production candidate, not a certified stable release. The six pinned Maven dependencies returned no listed advisories in the 2027-01-01 OSV scan after upgrading Bouncy Castle to 1.87; see [security scan](docs/qa/security-scan.md). Physical Android/Windows device and hotspot testing remain pending.
 
 ### Download v0.4.0 (preview)
 
@@ -33,7 +34,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 
 [Release notes and checksums](https://github.com/akhilbehara999/neardrop/releases/tag/v0.4.0)
 
-## 0.4.2 interface
+## 0.4.4 interface
 
 **Windows actual app-code render (light)**
 
@@ -55,17 +56,13 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 - Explicit plain-text share/copy, safe bounded file previews and local connection/storage diagnostics. No command execution, automatic paste or silent clipboard access.
 - Optional manually initiated GitHub update check and SHA-256 verification. No automatic installation, telemetry or internet requirement for file sharing.
 - Windows installer and Explorer context-menu integration; existing Android Share integration remains. The direct-download Windows executable is unsigned and may show a Windows reputation warning. Keep security protections enabled and verify the release checksums.
-- **Cast:** Android → Windows and Windows → Android screen-only streaming over a local encrypted session, using an explicit device/request-code approval. No audio, remote input, unattended screen capture, recording or cloud. Current implementation uses bounded JPEG frames (up to 1280px per edge and about 12 fps); actual latency and smoothness vary by device/network.
-- **Second Display:** stream an independently extended Windows display to the Android viewer. NearDrop includes an activation guide and verifies the monitor. It does not create a virtual display driver; Windows must first recognize a secondary display from existing hardware or a separately installed trusted, signed display driver. See [Windows setup](desktop/EXTENDED-DISPLAY.md).
 
-![Cast screen (actual desktop render)](docs/screenshots/desktop-cast.png)
 
-![Second display setup guide (actual desktop render)](docs/screenshots/desktop-extended-guide.png)
 
 ## Existing core functionality
 
 - Porcelain & Orange visual identity, simple Send and Receive actions, light/dark appearance.
-- Nearby discovery on the same IPv4 subnet; verify the displayed receiver code, confirm the sender request code and approve the pairing. QR remains available if broadcasts are blocked.
+- Nearby discovery on the same IPv4 subnet; verify the displayed code, compare the confirmation digits and approve the pairing. QR remains available if broadcasts are blocked.
 - Guided Wi-Fi and hotspot connection using system settings, without requiring an Internet service.
 - Resume interrupted files across receiver restarts: verified chunks and manifests are stored privately for seven days. The sender saves a queue and asks for a fresh pairing and receiver approval. Restarting does not automatically send a file.
 - Exact batch manifest approval, and optional adaptive parallel transfers of 2–3 large files. Sequential transfer is the default. No claim of improved real Wi-Fi speed without physical benchmarks.
@@ -77,7 +74,7 @@ NearDrop is an experimental offline-first file sharing utility for Android and W
 
 1. Connect both devices to the same Wi-Fi, or turn on a phone hotspot in system settings and connect the other device to it. This does not require Internet access, although certain devices may require mobile data to enable a hotspot.
 2. On the receiver open Receive and choose the local network and destination. Start receiving. The receiver may be discoverable nearby while this session is active.
-3. In Send, select files and enter the six digits shown in Receive. You can also scan or import the QR. Compare the confirmation digits before accepting.
+3. Open Send and select files. Scan the sender QR from Receive or enter the sender code. Compare the confirmation digits before accepting.
 4. Receiver sees an exact file manifest and explicitly approves it. Watch progress and data rate while the send is active. You can pause and later continue, including after restart with the same source files and a new secure pairing; receiver must retain its state and reapprove.
 5. Android stores received files privately until you open/share/export them. Windows saves to the selected folder. Different existing files are never overwritten without the receiver's explicit Replace choice; Rename or Skip are also available.
 
@@ -85,9 +82,11 @@ Windows: run the setup executable or extract the portable package and open the l
 
 ## Transport and security
 
+Receivers batch disk syncs every 8 MiB and flush remaining verified chunks when paused, disconnected or finished. After an abrupt power loss, some recent chunks may need retransmission. The resume journal is rechecked before reuse.
+
 Blood 0.0.28 plans bounded 256 KiB, 1 MiB and 4 MiB chunks and validates offsets. ARM64 uses the original native Blood library; ARMv7 and x86_64 use the exact Blood-compiled WASM mechanically translated through WABT 1.0.42 to native C, tested against the same Wasm outputs. Desktop uses the Blood WASM through Chicory.
 
-Java implements encrypted direct TLS 1.2/1.3, temporary QR-pinned receiver certificates, a pinned nearby certificate authenticated during six-digit pairing by Bouncy Castle J-PAKE, a 256-bit transfer token, receiver consent, SHA-256 chunk and final content validation, safe filenames, atomic resume journal, and explicit duplicate destination handling. Discovery broadcasts only untrusted metadata on private selected IPv4 subnets; no transfer credential in UDP. IP/Wi-Fi firewall and broadcast filtering can affect discovery; QR remains available. File discovery uses UDP 44837 and Cast uses UDP 44838. The six-digit PIN is generated per receiving session. It is never broadcast. A sender without a selected device tries up to six local candidates. Five failed PIN exchanges temporarily block new PIN attempts until the receiver’s one-minute rate limit window resets. A blocked receiver can still use QR.
+Java implements encrypted direct TLS 1.2/1.3, temporary QR-pinned sender certificates, a pinned nearby certificate authenticated during six-digit pairing by Bouncy Castle J-PAKE, a 256-bit transfer token, receiver consent, SHA-256 chunk and final content validation, safe filenames, atomic resume journal, and explicit duplicate destination handling. Discovery broadcasts only untrusted metadata on private selected IPv4 subnets; no transfer credential in UDP. IP/Wi-Fi firewall and broadcast filtering can affect discovery; QR remains available. Receiver discovery uses UDP 44837 and sender discovery uses UDP 44839. Each invitation has its own six-digit PIN. It is never broadcast. A peer without a selected device tries up to six local candidates. Five failed PIN exchanges temporarily block new PIN attempts until the receiver’s one-minute rate limit window resets. QR uses the same rate limits.
 
 The desktop build downloads FlatLaf 3.6.2 from Maven Central and verifies it against `desktop/flatlaf.sha256`.
 
