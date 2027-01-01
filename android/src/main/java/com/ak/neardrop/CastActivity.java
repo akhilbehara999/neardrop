@@ -32,6 +32,9 @@ public final class CastActivity extends Activity {
     private final AtomicInteger generation=new AtomicInteger();
     private volatile CastSession.Receiver receiver;
     private LinearLayout body;private ImageView preview,qr;private TextView status,code;private EditText input;
+    private LinearLayout viewing,sharing;
+    private Button watchTab,shareTab;
+    private boolean showingShare, dark;
     private Spinner addresses;private Button watch,share,stop,copy,importQr,scan;
     private AlertDialog approval,scanner;
     private Dialog fullViewer;private ImageView fullPreview;private Button expand;
@@ -40,50 +43,128 @@ public final class CastActivity extends Activity {
     private String pendingPair,pendingRequest;
     private final Runnable tick=new Runnable(){
         public void run(){
-            Bitmap b=latest.getAndSet(null);if(b!=null){preview.setImageBitmap(b);if(fullPreview!=null)fullPreview.setImageBitmap(b);}
             if(!viewer){String value=CastCaptureService.status();if(!value.equals(lastServiceStatus)){status.setText(value);lastServiceStatus=value;}buttons(CastCaptureService.active()||requesting);}
-            ui.postDelayed(this,100);
+            ui.postDelayed(this,300);
         }
     };
     @Override public void onCreate(Bundle saved){
-        boolean dark=getSharedPreferences("neardrop",MODE_PRIVATE).getBoolean("dark",false);
+        dark=getSharedPreferences("neardrop",MODE_PRIVATE).getBoolean("dark",false);
         if(dark){setTheme(getResources().getIdentifier("AppDark","style",getPackageName()));bg=0xff12151b;ink=0xfff4f6fa;card=0xff1e222b;accent=0xffff9876;muted=0xffb3bdcc;stroke=0xff393f4b;}
         super.onCreate(saved);getWindow().setStatusBarColor(bg);getWindow().setNavigationBarColor(bg);
         LinearLayout root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(bg);
         root.setOnApplyWindowInsetsListener((v,insets)->{if(Build.VERSION.SDK_INT>=35){android.graphics.Insets s=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());root.setPadding(s.left,s.top,s.right,s.bottom);}return insets;});
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,-1));body=new LinearLayout(this);body.setOrientation(1);body.setPadding(dp(18),dp(18),dp(18),dp(24));scroll.addView(body);
-        add(body,button("‹  NearDrop",false,this::finish),0);add(body,text("Cast",38,true),16);add(body,text("Local screen sharing. No audio, recording or remote control.",15,false),4);
-        status=text("Ready",15,true);add(body,status,12);
-        LinearLayout viewing=panel();add(viewing,text("Watch another screen",22,true),0);add(viewing,text("Select your Wi-Fi or hotspot, then create a one-time Cast code.",14,false),5);
-        addresses=new Spinner(this);ArrayList<String> ips=new ArrayList<>();for(InetAddress a:CastSession.localAddresses())ips.add(a.getHostAddress());
-        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,ips);addresses.setAdapter(adapter);add(viewing,addresses,8);
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);root.addView(scroll,new LinearLayout.LayoutParams(-1,-1));body=new LinearLayout(this);body.setOrientation(1);body.setPadding(dp(20),dp(12),dp(20),dp(24));scroll.addView(body);
+        LinearLayout header=new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        NearGraphic back=new NearGraphic(this,"back",ink);
+        back.setContentDescription("Back");
+        back.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        back.setFocusable(true);
+        back.setPadding(dp(10),dp(10),dp(10),dp(10));
+        back.setOnClickListener(v->finish());
+        Motion.press(back);
+        header.addView(back,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        header.addView(text("Cast screen",22,true));
+        add(body,header,0);
+        add(body,text("Share your screen over Wi-Fi. Audio and remote control stay off.",15,false),10);
+
+        LinearLayout tabs=new LinearLayout(this);
+        tabs.setBackground(box(dark?0xff292f39:0xffe6eaf0,0));
+        tabs.setPadding(dp(4),dp(4),dp(4),dp(4));
+        watchTab=button("Watch",false,()->selectMode(false));
+        shareTab=button("Share",false,()->selectMode(true));
+        tabs.addView(watchTab,new LinearLayout.LayoutParams(0,-2,1));
+        tabs.addView(shareTab,new LinearLayout.LayoutParams(0,-2,1));
+        add(body,tabs,22);
+        status=text("Ready",15,true);
+        status.setGravity(Gravity.CENTER);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
+        viewing=panel();
+        add(viewing,text("Watch another device",20,true),0);
+        add(viewing,text("Choose your local network, then enter the code on the sharing device.",15,false),6);
+        addresses=new Spinner(this);
+        addresses.setMinimumHeight(dp(48));
+        add(viewing,addresses,12);
         watch=button("Create viewer code",true,this::startViewer);add(viewing,watch,9);
         qr=new ImageView(this);qr.setScaleType(ImageView.ScaleType.FIT_CENTER);qr.setContentDescription("One-time Cast QR code");qr.setVisibility(View.GONE);viewing.addView(qr,new LinearLayout.LayoutParams(-1,dp(184)));
-        code=text("",30,true);code.setTextIsSelectable(true);add(viewing,code,4);
+        code=text("",32,true);code.setGravity(Gravity.CENTER);code.setLetterSpacing(.14f);code.setVisibility(View.GONE);code.setTextIsSelectable(true);add(viewing,code,4);
         copy=button("Copy Cast code",false,()->{if(code.length()>0)((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NearDrop Cast",code.getText()));});copy.setVisibility(View.GONE);add(viewing,copy,5);
         add(body,viewing,12);
         preview=new ImageView(this);preview.setBackgroundColor(0xff201f1e);preview.setScaleType(ImageView.ScaleType.FIT_CENTER);preview.setContentDescription("Remote screen preview");preview.setVisibility(View.GONE);LinearLayout.LayoutParams pv=new LinearLayout.LayoutParams(-1,dp(320));pv.topMargin=dp(12);body.addView(preview,pv);expand=button("Full-screen viewer",false,this::fullScreen);expand.setVisibility(View.GONE);add(body,expand,6);
-        LinearLayout sharing=panel();add(sharing,text("Share this phone",22,true),0);add(sharing,text("Enter the viewer’s six digits. Match the request code before approving.",14,false),5);
-        input=new EditText(this);input.setTextColor(ink);input.setHintTextColor(muted);input.setHint("Six digits");input.setTextSize(22);input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});
-        add(sharing,input,7);importQr=button("Import QR image",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,IMPORT_QR);});add(sharing,importQr,5);scan=button("Scan viewer QR",false,this::scanPermission);add(sharing,scan,5);
-        share=button("Share phone screen",true,this::requestCapture);add(sharing,share,7);add(body,sharing,12);
-        stop=button("Stop cast",false,this::stop);add(body,stop,12);
+        sharing=panel();
+        add(sharing,text("Share this phone",20,true),0);
+        add(sharing,text("On the other device, open Cast and choose Watch. Enter its six digits below.",15,false),6);
+        input=MobileUi.pin(this,ink,muted,bg,accent);
+        add(sharing,input,16);
+        share=button("Share my screen",true,this::requestCapture);
+        add(sharing,share,12);
+        importQr=button("Import QR",false,()->{
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i,IMPORT_QR);
+        });
+        scan=button("Scan QR",false,this::scanPermission);
+        LinearLayout alternate=new LinearLayout(this);
+        MobileUi.pair(alternate,scan,importQr);
+        add(sharing,alternate,10);
+        add(body,sharing,12);
+        add(body,status,18);
+        stop=button("Stop cast",false,this::stop);
+        add(body,stop,12);
+        selectMode(CastCaptureService.active());
         setContentView(root);Motion.enter(body);if(Build.VERSION.SDK_INT>=35)root.requestApplyInsets();buttons(CastCaptureService.active());
     }
-    @Override protected void onResume(){super.onResume();ui.removeCallbacks(tick);ui.post(tick);}
+    @Override protected void onResume(){super.onResume();
+        if(!viewer){
+            ArrayList<String> ips=new ArrayList<>();
+            for(InetAddress a:CastSession.localAddresses())ips.add(a.getHostAddress());
+            addresses.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,ips));
+            addresses.setVisibility(ips.isEmpty()?View.GONE:View.VISIBLE);
+            watch.setText(ips.isEmpty()?"Connect to Wi-Fi":"Create viewer code");
+        }
+        ui.removeCallbacks(tick);ui.post(tick);
+    }
     @Override protected void onPause(){super.onPause();ui.removeCallbacks(tick);}
     // Viewing is foreground-only; capture service may continue with its visible Stop notification.
     @Override protected void onStop(){super.onStop();if(viewer)endViewer("Viewer closed");}
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
     private GradientDrawable box(int fill,int line){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(14));if(line!=0)d.setStroke(dp(1),line);return d;}
-    private LinearLayout panel(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(dp(14),dp(14),dp(14),dp(14));l.setBackground(box(card,stroke));return l;}
-    private TextView text(String s,int size,boolean strong){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setLineSpacing(dp(3),1);t.setTextColor(strong?ink:muted);if(strong)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
-    private Button button(String title,boolean primary,Runnable run){Button b=new Button(this);b.setAllCaps(false);b.setText(title);b.setTextSize(16);b.setTextColor(primary?Color.WHITE:ink);b.setMinHeight(dp(52));b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22888888),box(primary?0xffc73d12:bg,primary?0:stroke),box(Color.WHITE,0)));Motion.press(b);b.setOnClickListener(v->run.run());return b;}
+    private LinearLayout panel(){LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(dp(18),dp(20),dp(18),dp(18));l.setBackground(box(card,0));return l;}
+    private TextView text(String s,int size,boolean strong){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setLineSpacing(dp(3),1);t.setTextColor(strong?ink:muted);if(strong)t.setTypeface(Typeface.create(Typeface.DEFAULT,620,false));return t;}
+    private Button button(String title,boolean primary,Runnable run){Button b=new Button(this);b.setAllCaps(false);b.setText(title);b.setTextSize(16);b.setTextColor(primary&&!dark?Color.WHITE:ink);if(primary&&dark)b.setTextColor(0xff271609);b.setLetterSpacing(0);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(8),dp(10),dp(8),dp(10));b.setMinHeight(dp(52));b.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x22888888),box(primary?accent:bg,0),box(Color.WHITE,0)));Motion.press(b);b.setOnClickListener(v->run.run());return b;}
     private void add(LinearLayout l,View v,int gap){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(gap);l.addView(v,p);}
-    private void buttons(boolean busy){watch.setEnabled(!busy);share.setEnabled(!busy);importQr.setEnabled(!busy);scan.setEnabled(!busy);addresses.setEnabled(!busy);stop.setEnabled(busy);}
+    private void selectMode(boolean sharingMode){
+        boolean changed=showingShare!=sharingMode;
+        showingShare=sharingMode;
+        viewing.setVisibility(sharingMode?View.GONE:View.VISIBLE);
+        sharing.setVisibility(sharingMode?View.VISIBLE:View.GONE);
+        styleTab(watchTab,!sharingMode);
+        styleTab(shareTab,sharingMode);
+        if(changed)Motion.enter(sharingMode?sharing:viewing,sharingMode?1:-1);
+    }
+
+    private void styleTab(Button button,boolean chosen){
+        button.setSelected(chosen);
+        button.setTextColor(chosen?ink:muted);
+        button.setBackground(box(chosen?card:Color.TRANSPARENT,0));
+    }
+
+    private void buttons(boolean busy){
+        watchTab.setEnabled(!busy);
+        shareTab.setEnabled(!busy);
+        watch.setVisibility(busy?View.GONE:View.VISIBLE);
+        share.setEnabled(!busy);
+        importQr.setEnabled(!busy);
+        scan.setEnabled(!busy);
+        addresses.setEnabled(!busy);
+        input.setEnabled(!busy);
+        stop.setVisibility(busy?View.VISIBLE:View.GONE);
+        status.setVisibility(busy || !"Ready".contentEquals(status.getText())?View.VISIBLE:View.GONE);
+        if(showingShare)sharing.setVisibility(busy?View.GONE:View.VISIBLE);
+    }
     private void startViewer(){
         if(CastCaptureService.active()||viewer)return;
-        Object ip=addresses.getSelectedItem();if(ip==null){message("Connect to Wi-Fi or hotspot first.");return;}
+        Object ip=addresses.getSelectedItem();if(ip==null){try{startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS));}catch(ActivityNotFoundException e){message("Connect to Wi-Fi or hotspot first.");}return;}
         final int token=generation.incrementAndGet();viewer=true;getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);buttons(true);status.setText("Preparing viewer…");
         network.execute(()->{
             try{
@@ -103,12 +184,21 @@ public final class CastActivity extends Activity {
                         if(options.outWidth!=dims[0]||options.outHeight!=dims[1]||!"image/jpeg".equals(options.outMimeType))throw new IOException("Invalid frame");
                         Bitmap b=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length);
                         if(b==null)throw new IOException("Cannot decode frame");
-                        if(generation.get()==token){Bitmap old=latest.getAndSet(b);if(old!=null)old.recycle();}else b.recycle();
+                        if(generation.get()!=token){b.recycle();return;}
+                        Bitmap old=latest.getAndSet(b);
+                        if(old!=null)old.recycle();
+                        else preview.postOnAnimation(()->{
+                            Bitmap frame=latest.getAndSet(null);
+                            if(frame==null)return;
+                            if(!viewer){frame.recycle();return;}
+                            preview.setImageBitmap(frame);
+                            if(fullPreview!=null)fullPreview.setImageBitmap(frame);
+                        });
                     }
-                    public void status(String text){runOnUiThread(()->{if(generation.get()!=token)return;status.setText(text);if(text.startsWith("Connected")){code.setText("");qr.setVisibility(View.GONE);copy.setVisibility(View.GONE);preview.setVisibility(View.VISIBLE);expand.setVisibility(View.VISIBLE);}if(text.startsWith("Cast ended"))endViewer(text);});}
+                    public void status(String text){runOnUiThread(()->{if(generation.get()!=token)return;status.setText(text);if(text.startsWith("Connected")){viewing.setVisibility(View.GONE);code.setVisibility(View.GONE);code.setText("");qr.setVisibility(View.GONE);copy.setVisibility(View.GONE);preview.setVisibility(View.VISIBLE);expand.setVisibility(View.VISIBLE);}if(text.startsWith("Cast ended"))endViewer(text);});}
                 });
                 receiver=r;if(generation.get()!=token){r.close();receiver=null;return;}String value=CastSession.code(r.pairing());Bitmap matrix=qr(value);
-                runOnUiThread(()->{if(generation.get()!=token){if(matrix!=null)matrix.recycle();return;}code.setText(r.pin());if(matrix!=null){qr.setImageBitmap(matrix);qr.setVisibility(View.VISIBLE);}copy.setVisibility(r.pin().isEmpty()?View.GONE:View.VISIBLE);status.setText("Waiting for sender • expires in 5 minutes");});
+                runOnUiThread(()->{if(generation.get()!=token){if(matrix!=null)matrix.recycle();return;}code.setText(r.pin());code.setVisibility(r.pin().isEmpty()?View.GONE:View.VISIBLE);if(matrix!=null){qr.setImageBitmap(matrix);qr.setVisibility(View.VISIBLE);}copy.setVisibility(r.pin().isEmpty()?View.GONE:View.VISIBLE);status.setText("Waiting for sender • expires in 5 minutes");});
             }catch(Exception e){runOnUiThread(()->{if(generation.get()==token)endViewer("Could not open Cast viewer");});}
         });
     }
@@ -127,6 +217,7 @@ public final class CastActivity extends Activity {
     }
     private String scannedCast;
     private void useScanned(String value){
+        selectMode(true);
         scannedCast=value;
         input.setText("");
         input.setHint("QR ready");
@@ -138,7 +229,7 @@ public final class CastActivity extends Activity {
         else if(entered.matches("[0-9]{6}")) pendingPair=entered;
         else {message("Enter six digits or scan the viewer QR.");return;}
         scannedCast=null;
-        input.setHint("Six digits");
+        input.setHint("000000");
         pendingRequest=CastSession.newRequestCode();requesting=true;buttons(true);
         try{MediaProjectionManager m=(MediaProjectionManager)getSystemService(MEDIA_PROJECTION_SERVICE);startActivityForResult(m.createScreenCaptureIntent(),REQUEST_CAPTURE);}
         catch(Exception e){requesting=false;pendingPair=null;buttons(false);message("Screen capture permission unavailable.");}
@@ -209,9 +300,9 @@ public final class CastActivity extends Activity {
     private void message(String text){new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK",null).show();}
     private void stop(){if(viewer)endViewer("Viewer stopped");CastCaptureService.stop(this);requesting=false;pendingPair=null;buttons(false);}
     private void endViewer(String reason){
-        generation.incrementAndGet();viewer=false;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);CastSession.Receiver r=receiver;if(r!=null)r.close();receiver=null;
+        generation.incrementAndGet();viewer=false;viewing.setVisibility(View.VISIBLE);getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);CastSession.Receiver r=receiver;if(r!=null)r.close();receiver=null;
         if(approval!=null){approval.dismiss();approval=null;}Bitmap b=latest.getAndSet(null);if(b!=null)b.recycle();
-        if(fullViewer!=null){fullViewer.dismiss();fullViewer=null;fullPreview=null;}expand.setVisibility(View.GONE);preview.setImageDrawable(null);preview.setVisibility(View.GONE);qr.setImageDrawable(null);qr.setVisibility(View.GONE);code.setText("");copy.setVisibility(View.GONE);status.setText(reason);buttons(CastCaptureService.active());
+        if(fullViewer!=null){fullViewer.dismiss();fullViewer=null;fullPreview=null;}expand.setVisibility(View.GONE);preview.setImageDrawable(null);preview.setVisibility(View.GONE);qr.setImageDrawable(null);qr.setVisibility(View.GONE);code.setVisibility(View.GONE);code.setText("");copy.setVisibility(View.GONE);status.setText(reason);buttons(CastCaptureService.active());
     }
     @Override protected void onDestroy(){ui.removeCallbacks(tick);if(viewer)endViewer("Viewer closed");if(scanner!=null)scanner.dismiss();network.shutdownNow();super.onDestroy();}
 }
