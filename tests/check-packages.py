@@ -4,7 +4,9 @@ from io import BytesIO
 import subprocess
 import sys
 out=Path(sys.argv[1])
-apks=list(Path("android/build").glob("NearDrop-0.6.0-*.apk"))
+android_only = "--android-only" in sys.argv[2:]
+version = "0.6.1" if android_only else "0.6.0"
+apks=list(Path("android/build").glob(f"NearDrop-{version}-*.apk"))
 assert len(apks)==4
 for apk in apks:
     assert apk.read_bytes()==(out/apk.name).read_bytes()
@@ -14,8 +16,13 @@ for apk in apks:
     with ZipFile(apk) as z:
         dex=b''.join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
         assert all(key not in dex for key in [b'CastActivity',b'CastCaptureService',b'CastSession',b'NDCAST',b'android/media/projection'])
-        assert all(key in dex for key in [b"NDS1|",b"NEARDROP-CLIP-1",b"Scan sender QR",b"ND-CLIP-LIVE-1",b"QuickTile",b"ClipHistory",b"Keep synced text",b"NEARDROP-BATCH-3"])
+        assert all(key in dex for key in [b"NDS1|",b"NEARDROP-CLIP-1",b"Scan QR" if android_only else b"Scan sender QR",b"ND-CLIP-LIVE-1",b"QuickTile",b"ClipHistory",b"Keep synced text",b"NEARDROP-BATCH-3"])
+        if android_only:
+            assert all(key in dex for key in [b"Browse files", b"Sync clipboard", b"Enter code", b"ScanGuide", b"Connect & send"])
+            assert all(key not in dex for key in [b"Choose local network address", b"Stop receiving?"])
     print(apk.name,'verified')
+if android_only:
+    sys.exit(0)
 with ZipFile(out/'NearDrop-0.6.0-Windows-x64.zip') as z:
     jar=z.read("NearDrop-0.6.0-Windows-x64/NearDrop.jar")
     assert jar==Path('desktop/build/NearDrop-0.6.0-Windows-x64/NearDrop.jar').read_bytes()

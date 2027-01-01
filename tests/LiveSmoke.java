@@ -11,6 +11,8 @@ public class LiveSmoke {
     static final class Memory implements ClipLink.Adapter {
         volatile ClipLink.Item current;
         volatile int reads,writes;
+        volatile boolean focused=true;
+        public boolean available(){return focused;}
         Memory(String text){current=ClipLink.Item.text(text,null);}
         public ClipLink.Item read(){reads++;return current;}
         public void write(ClipLink.Item item){current=item;writes++;}
@@ -62,8 +64,25 @@ public class LiveSmoke {
             TransferEngine.sendAdaptiveBatch(r.pairing(),List.of(new TransferEngine.SendFile(x,null),new TransferEngine.SendFile(y,null)),
                 new CoreSmoke.Log(){public byte[] preview(File f,String name){return name.equals("x.jpg")?sample:Previews.text(f,name);}},
                 new AtomicBoolean(),3);
+            a.focused=false;
+            Thread.sleep(1000);
+            int reads=a.reads;
+            b.current=ClipLink.Item.text("received on return",null);
+            Thread.sleep(1900);
+            if(a.reads!=reads||a.writes!=1||session.stopped.get())throw new AssertionError("Background access or disconnect");
+            a.focused=true;
+            waitFor(()->a.writes==2);
+            if(!"received on return".equals(a.current.text))throw new AssertionError("Deferred copy lost");
+            a.focused=false;
+            Thread.sleep(1000);
+            a.current=ClipLink.Item.text("new copy while away",null);
+            Thread.sleep(1200);
+            if(b.writes!=2)throw new AssertionError("Read phone clipboard without focus");
+            a.focused=true;
+            waitFor(()->b.writes==3);
+            if(!"new copy while away".equals(b.current.text))throw new AssertionError("New local copy lost");
             session.stop();done.get(5,TimeUnit.SECONDS);
-            if(prompts.get()!=1||a.writes!=1||b.writes!=2)throw new AssertionError("Unexpected writes or prompts");
+            if(prompts.get()!=1||a.writes!=2||b.writes!=3)throw new AssertionError("Unexpected writes or prompts");
             CoreSmoke.same(x,root.resolve("incoming/x.jpg").toFile());
             System.out.println("PASS session consent, initial clipboard isolation, bidirectional changes, formatting, PNG, filtering, concurrent file offers and previews");
         }

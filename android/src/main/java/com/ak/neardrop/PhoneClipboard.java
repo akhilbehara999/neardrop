@@ -1,6 +1,5 @@
 package com.ak.neardrop;
 
-import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.*;
 import android.graphics.*;
@@ -11,19 +10,23 @@ import com.ak.neardrop.core.ClipLink;
 import java.io.*;
 
 final class PhoneClipboard implements ClipLink.Adapter {
-    private final Activity screen;
+    private final MainActivity screen;
     private final ClipboardManager clipboard;
     private final Runnable finished;
     private long stamp=-1;
     private ClipLink.Item cached;
 
-    PhoneClipboard(Activity screen,Runnable finished){
+    PhoneClipboard(MainActivity screen,Runnable finished){
         this.screen=screen;this.finished=finished;
         clipboard=screen.getSystemService(ClipboardManager.class);
     }
+    public boolean available(){
+        return screen.clipboardForeground()
+            &&!screen.getSystemService(KeyguardManager.class).isDeviceLocked();
+    }
     private void check()throws IOException{
         for(int i=0;i<12&&!screen.hasWindowFocus();i++)android.os.SystemClock.sleep(50);
-        if(!screen.hasWindowFocus()||screen.isFinishing()||screen.getSystemService(KeyguardManager.class).isDeviceLocked())
+        if(!available())
             throw new IOException("Foreground required");
     }
     public ClipLink.Item read()throws Exception{

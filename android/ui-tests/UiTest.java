@@ -24,6 +24,12 @@ public class UiTest{
     Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
     v.draw(new Canvas(b));
     try(FileOutputStream out=new FileOutputStream(prefix+name+".png")){b.compress(Bitmap.CompressFormat.PNG,100,out);}
+    if(name.equals("invite")||name.equals("sync")){
+        int[] rgb=new int[w*h];b.getPixels(rgb,0,w,0,0,w,h);
+        var src=new com.google.zxing.RGBLuminanceSource(w,h,rgb);
+        var bits=new com.google.zxing.BinaryBitmap(new com.google.zxing.common.HybridBinarizer(src));
+        Assert.assertEquals("NDS1|192.0.2.1|12345|"+"0".repeat(64)+"|042618",new com.google.zxing.qrcode.QRCodeReader().decode(bits).getText());
+    }
     System.out.println("Rendered "+name);
  }
  void go(Activity a,String method)throws Exception{
@@ -46,16 +52,66 @@ public class UiTest{
     View root=a.findViewById(android.R.id.content);
     render(root,"home");
     go(a,"showSend");render(root,"send");
-    Method apply=MainActivity.class.getDeclaredMethod("applyPair",String.class);apply.setAccessible(true);
-    apply.invoke(a,new com.ak.neardrop.core.Pairing("192.168.0.7",12455,"1".repeat(64),"2".repeat(64)).encode());
-    render(root,"paired");
-    go(a,"browseFiles");
-    Dialog library=org.robolectric.shadows.ShadowDialog.getLatestDialog();
-    render(library.getWindow().getDecorView(),"browser");
-    Assert.assertNotNull(label(library.getWindow().getDecorView(),"Browse device"));
-    library.dismiss();go(a,"clearRecipients");
-    Method receive=MainActivity.class.getDeclaredMethod("showReceive",com.ak.neardrop.core.Pairing.class);receive.setAccessible(true);
-    receive.invoke(a,new com.ak.neardrop.core.Pairing("192.168.0.7",12455,"1".repeat(64),"2".repeat(64)));render(root,"receive"); Assert.assertNotNull(label(root,"Scan sender QR"));
+    Assert.assertNotNull(label(root,"Browse files"));
+    Assert.assertNotNull(label(root,"Sync clipboard"));
+    Assert.assertNull(label(root,"Find nearby receivers"));
+    Assert.assertNull(label(root,"Ready to share"));
+    ((View)label(root,"Browse files").getParent().getParent()).performClick();
+    var intent=Shadows.shadowOf(a).getNextStartedActivityForResult().intent;
+    Assert.assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT,intent.getAction());
+    Assert.assertTrue(intent.getBooleanExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,false));
+    Method add=MainActivity.class.getDeclaredMethod("addStaged",File.class,String.class);
+    add.setAccessible(true);
+    File sample=File.createTempFile("preview",".txt",a.getCacheDir());
+    try(FileOutputStream stream=new FileOutputStream(sample)){stream.write(new byte[4096]);}
+    add.invoke(a,sample,"Travel notes.txt");
+    Field status=MainActivity.class.getDeclaredField("transferStatus");status.setAccessible(true);status.set(a,"Ready to send");
+    go(a,"showActive");render(root,"selection");
+    Assert.assertNull(label(root,"Ready to share"));
+    label(root,"Send").performClick();
+    Field screen=MainActivity.class.getDeclaredField("screen");screen.setAccessible(true);
+    Assert.assertEquals("invite",screen.get(a));
+    go(a,"endInvite");
+    Field body=MainActivity.class.getDeclaredField("body");body.setAccessible(true);
+    LinearLayout panel=(LinearLayout)((LinearLayout)body.get(a)).getChildAt(0);
+    Method draw=MainActivity.class.getDeclaredMethod("renderInvitation",LinearLayout.class,Bitmap.class,String.class,boolean.class);
+    draw.setAccessible(true);
+    // Offline example with a documentation-only IP, never a live invitation.
+    var matrix=new com.google.zxing.qrcode.QRCodeWriter().encode("NDS1|192.0.2.1|12345|"+"0".repeat(64)+"|042618",com.google.zxing.BarcodeFormat.QR_CODE,640,640);
+    Bitmap qr=Bitmap.createBitmap(640,640,Bitmap.Config.ARGB_8888);
+    int[] pixels=new int[640*640];
+    for(int i=0;i<pixels.length;i++)pixels[i]=matrix.get(i%640,i/640)?Color.BLACK:Color.WHITE;
+    qr.setPixels(pixels,0,640,0,0,640,640);
+    draw.invoke(a,panel,qr,"042618",false);render(root,"invite");
+    Assert.assertNotNull(label(root,"042618"));
+    a.onBackPressed();Assert.assertNotNull(label(root,"Send"));
+    go(a,"discardPending");go(a,"showSend");
+    ((View)label(root,"Sync clipboard").getParent().getParent()).performClick();
+    go(a,"endInvite");
+    panel=(LinearLayout)((LinearLayout)body.get(a)).getChildAt(0);
+    draw.invoke(a,panel,qr,"042618",true);render(root,"sync");
+    Assert.assertNull(label(root,"042618"));
+    a.onBackPressed();go(a,"chooseNetwork");render(root,"receive");
+    Assert.assertNotNull(label(root,"Scan QR"));Assert.assertNotNull(label(root,"Enter code"));
+    Assert.assertNull(label(root,"Stop receiving"));
+    ((View)label(root,"Enter code").getParent().getParent()).performClick();
+    Dialog code=org.robolectric.shadows.ShadowDialog.getLatestDialog();
+    Assert.assertNotNull(label(code.getWindow().getDecorView(),"Connect"));
+    code.dismiss();
+    a.onBackPressed();Assert.assertEquals("home",screen.get(a));
+    Field linked=MainActivity.class.getDeclaredField("link");linked.setAccessible(true);
+    var link=new com.ak.neardrop.core.ClipLink(new com.ak.neardrop.core.ClipLink.Adapter(){
+        public com.ak.neardrop.core.ClipLink.Item read(){return null;}
+        public void write(com.ak.neardrop.core.ClipLink.Item item){}
+    });
+    linked.set(a,link);go(a,"showSettings");a.onBackPressed();
+    Assert.assertSame(link,linked.get(a));Assert.assertFalse(link.stopped.get());
+    Assert.assertNotNull(label(root,"Clipboard linked  •  Disconnect"));
+    go(a,"disconnect");Assert.assertTrue(link.stopped.get());
+    Field receiving=MainActivity.class.getDeclaredField("receivingWanted");receiving.setAccessible(true);
+    receiving.set(a,true);go(a,"showRecent");a.onBackPressed();
+    Assert.assertTrue(receiving.getBoolean(a));Assert.assertEquals("home",screen.get(a));
+    receiving.set(a,false);
     go(a,"showRecent");render(root,"history");
     go(a,"showSettings");render(root,"settings");
     Assert.assertNotNull(label(root,"Check stable releases at startup"));
@@ -71,7 +127,8 @@ public class UiTest{
     Dialog dlg=org.robolectric.shadows.ShadowDialog.getLatestDialog();
     render(dlg.getWindow().getDecorView(),"clip");
     label(dlg.getWindow().getDecorView(),"Continue").performClick();
-    Assert.assertNotNull(label(root,"Find nearby receivers"));
+    Assert.assertEquals("invite",screen.get(a));
+    Method apply=MainActivity.class.getDeclaredMethod("applyPair",String.class);apply.setAccessible(true);
     apply.invoke(a,new com.ak.neardrop.core.Pairing("192.168.0.7",12455,"1".repeat(64),"2".repeat(64)).encode());
     Assert.assertNotNull(label(root,"Test message"));
     label(root,"Review and send").performClick();

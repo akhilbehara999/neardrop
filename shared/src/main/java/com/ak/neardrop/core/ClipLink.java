@@ -11,6 +11,8 @@ public final class ClipLink {
     static final String MAGIC="ND-CLIP-LIVE-1";
     public static final int MAX=2*1024*1024;
     public interface Adapter {
+        // Keep the transport alive while the OS disallows clipboard access.
+        default boolean available(){return true;}
         Item read() throws Exception;
         void write(Item value) throws Exception;
         default void ended(){}
@@ -79,24 +81,35 @@ public final class ClipLink {
     }
     void run(DataInputStream in,DataOutputStream out,boolean leader)throws IOException{
         try{
-            Item previous=adapter.read();
+            boolean baseline=adapter.available();
+            Item previous=baseline?adapter.read():null;
+            Item pending=null;
             long last=System.nanoTime();
             while(!stopped.get()&&System.nanoTime()-last<TimeUnit.MINUTES.toNanos(5)){
                 Item incoming=leader?null:receive(in);
                 if(stopped.get())break;
-                Item now=adapter.read();
-                Item update=now!=null&&!now.same(previous)?now:null;
-                previous=now;
+                Item update=null;
+                if(adapter.available()){
+                    Item now=adapter.read();
+                    if(baseline&&now!=null&&!now.same(previous))update=now;
+                    previous=now;
+                    baseline=true;
+                }
                 if(!leader&&incoming!=null)update=null;
                 send(out,update);
                 if(leader)incoming=receive(in);
                 if(stopped.get())break;
                 if(history!=null&&update!=null)history.record(update);
                 if(update!=null||incoming!=null)last=System.nanoTime();
-                if(incoming!=null){
-                    adapter.write(incoming);
-                    if(history!=null)history.record(incoming);
+                // Local changes on return supersede older deferred remote content.
+                if(update!=null)pending=null;
+                if(incoming!=null)pending=incoming;
+                if(pending!=null&&adapter.available()&&!stopped.get()){
+                    adapter.write(pending);
+                    if(history!=null)history.record(pending);
                     previous=adapter.read();
+                    baseline=true;
+                    pending=null;
                 }
                 if(leader)Thread.sleep(850);
             }
