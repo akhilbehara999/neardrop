@@ -8,25 +8,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.2"><img alt="Version 0.6.2" src="https://img.shields.io/badge/version-0.6.2-ff7949?style=flat-square"></a>
+  <a href="https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.3"><img alt="Version 0.6.3" src="https://img.shields.io/badge/version-0.6.3-ff7949?style=flat-square"></a>
   <a href="https://github.com/akhilbehara999/neardrop/actions/workflows/verify.yml"><img alt="NearDrop build and test status" src="https://github.com/akhilbehara999/neardrop/actions/workflows/verify.yml/badge.svg?branch=main"></a>
 </p>
 
-## NearDrop 0.6.3 · local build
-
-Use the matching 0.6.3 APK and Windows build for the new QR flow. The public downloads below are for the previous release.
-
-### Published downloads · 0.6.2
+## Download NearDrop 0.6.3
 
 Install the same version on both devices. For most phones, choose the **universal APK**.
 
 | Platform | Download | Installation |
 | :--- | :--- | :--- |
-| Android 9+ | **[Universal APK ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-universal.apk)** · 3.5 MiB | Install NearDrop on your phone. |
-| Windows x64 | **[Setup EXE ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-Windows-x64-Setup.exe)** | Includes Java and **Send with NearDrop** in File Explorer. |
-| Windows x64 | **[Portable ZIP ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-Windows-x64.zip)** | Extract the whole folder and open `NearDrop.cmd`. |
+| Android 9+ | **[Universal APK ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/NearDrop-0.6.3-universal.apk)** · 3.5 MiB | Install NearDrop on your phone. |
+| Windows x64 | **[Setup EXE ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/NearDrop-0.6.3-Windows-x64-Setup.exe)** | Includes Java and **Send with NearDrop** in File Explorer. |
+| Windows x64 | **[Portable ZIP ↓](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/NearDrop-0.6.3-Windows-x64.zip)** | Extract the whole folder and open `NearDrop.cmd`. |
 
-[Release notes and all files](https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.2) · [SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/SHA256SUMS.txt) · [Source ZIP](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-source.zip)
+[Release notes and all files](https://github.com/akhilbehara999/neardrop/releases/tag/v0.6.3) · [SHA-256 checksums](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/SHA256SUMS.txt) · [Source ZIP](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/NearDrop-0.6.3-source.zip)
 
 > [!IMPORTANT]
 > **Pre-release build.** Windows Setup is unsigned. Keep Windows security protections enabled. The Android APK has its own signing certificate and app storage. If you use the original Android app, export any private files you want to keep before uninstalling it.
@@ -34,9 +30,9 @@ Install the same version on both devices. For most phones, choose the **universa
 <details>
 <summary>Android downloads by processor</summary>
 
-- [ARM64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-arm64-v8a.apk) for 64-bit ARM phones and tablets
-- [ARMv7](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-armeabi-v7a.apk) for 32-bit ARM devices
-- [x86_64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.2/NearDrop-0.6.2-x86_64.apk) for compatible Intel or AMD devices and emulators
+- [ARM64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/NearDrop-0.6.3-arm64-v8a.apk) for 64-bit ARM phones and tablets
+- [ARMv7](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/NearDrop-0.6.3-armeabi-v7a.apk) for 32-bit ARM devices
+- [x86_64](https://github.com/akhilbehara999/neardrop/releases/download/v0.6.3/NearDrop-0.6.3-x86_64.apk) for compatible Intel or AMD devices and emulators
 
 </details>
 
