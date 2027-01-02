@@ -1,19 +1,21 @@
-NearDrop 0.6.2 • Windows x64
+NearDrop 0.6.3 • Windows x64
 
-For the portable ZIP, extract the entire folder and open NearDrop.cmd.
-Connect both devices to the same Wi-Fi or hotspot. Only allow firewall
-access on trusted private networks.
+Extract the portable ZIP before opening NearDrop.cmd. Use the same Wi-Fi
+or hotspot on both devices. Only allow firewall access on trusted networks.
 
-Send → Browse files → Send. On the other device open Receive and enter
-the six digits. Android can scan the QR. Windows can import a QR image.
-Compare confirmation digits before approval. Check incoming files before
-accepting. Settings → Transfers shows your verified history.
+Send → Browse files. Drop a folder or use Folder to add one. Scan the QR
+from Android Receive or enter the six digits. For typed codes compare the
+confirmation digits. Select the green Send button when connected. The other
+device approves incoming files. Each completed batch needs a new pairing.
 
-To sync copied text and images, choose Send → Sync clipboard on Windows,
-then the same on Android. Scan the Windows QR with the phone and approve
-on both devices. Back keeps the connection. Clipboard access pauses when
-Android loses focus. Returning may sync the latest copy. Disconnect before
-copying secrets. Five idle minutes end sync.
+Receive → Enter the six digits shown on the sender. Compare the digits on
+the sender, then review incoming files. See Settings → Transfers for history.
+
+Clipboard sync is separate. Choose Send → Sync clipboard on Windows, then
+the same on Android. Scanning that QR links both clipboards. Keep codes
+private. Back keeps sync connected. Clipboard access pauses when Android
+loses focus. Returning can sync the latest copy. Stop sync before copying
+secrets. Use Stop sync or Disconnect to end the session.
 
 Transfers stay local. Manual update checks contact GitHub. Ctrl+1 through
 Ctrl+5 switch pages. Escape returns home. Java licenses are in runtime/.

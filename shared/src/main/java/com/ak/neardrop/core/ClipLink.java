@@ -31,7 +31,7 @@ public final class ClipLink {
         public static Item text(String text,String html){
             if(text==null||text.trim().isEmpty()||text.length()>65536||text.getBytes(StandardCharsets.UTF_8).length>65536)return null;
             String value=text.trim();
-            if(value.matches("(?is).*(?:[?&#](?:access_token|token|code|password|signature|sig|key|auth)=|https?://[^/\\s]+@|\\b(?:ND1|NDS1)\\|).*"))return null;
+            if(value.matches("(?is).*(?:[?&#](?:access_token|token|code|password|signature|sig|key|auth)=|https?://[^/\\s]+@|\\b(?:ND1|NDS1|NDS2|NDC2)\\|).*"))return null;
             if(value.matches("[0-9 -]{4,24}")||value.matches("(?is).*\\b(password|passcode|otp|verification code|private key|bearer|secret|api[_ -]?key)\\b.*")
                 ||value.matches("\\S+")&&value.length()>=8&&value.matches(".*[0-9].*")&&value.matches(".*[a-zA-Z].*")&&!value.matches("https?://.*"))return null;
             // Admit basic formatting only. Strip attributes, embeds and active content.
@@ -55,11 +55,17 @@ public final class ClipLink {
         }
         boolean same(Item other){return other!=null&&(text!=null?text.equals(other.text):Arrays.equals(png,other.png));}
     }
+    // The system clipboard may be busy or lose focus between checking and reading.
+    public static final class Unavailable extends IOException {}
+    private final boolean continuous;
     private final Adapter adapter;
     public final AtomicBoolean stopped=new AtomicBoolean();
     private final ClipHistory history;
     public ClipLink(Adapter adapter){this(adapter,null);}
-    public ClipLink(Adapter adapter,ClipHistory history){this.adapter=adapter;this.history=history;}
+    public ClipLink(Adapter adapter,ClipHistory history){this(adapter,history,false);}
+    public ClipLink(Adapter adapter,ClipHistory history,boolean continuous){
+        this.adapter=adapter;this.history=history;this.continuous=continuous;
+    }
     public void stop(){stopped.set(true);}
     private static void bytes(DataOutputStream out,byte[] data)throws IOException{out.writeInt(data.length);out.write(data);}
     private static byte[] bytes(DataInputStream in,int max)throws IOException{
@@ -81,20 +87,21 @@ public final class ClipLink {
     }
     void run(DataInputStream in,DataOutputStream out,boolean leader)throws IOException{
         try{
-            boolean baseline=adapter.available();
-            Item previous=baseline?adapter.read():null;
+            boolean baseline=false;
+            Item previous=null;
+            if(adapter.available())try{previous=adapter.read();baseline=true;}catch(Unavailable|IllegalStateException busy){}
             Item pending=null;
             long last=System.nanoTime();
-            while(!stopped.get()&&System.nanoTime()-last<TimeUnit.MINUTES.toNanos(5)){
+            while(!stopped.get()&&(continuous||System.nanoTime()-last<TimeUnit.MINUTES.toNanos(5))){
                 Item incoming=leader?null:receive(in);
                 if(stopped.get())break;
                 Item update=null;
-                if(adapter.available()){
+                if(adapter.available())try{
                     Item now=adapter.read();
                     if(baseline&&now!=null&&!now.same(previous))update=now;
                     previous=now;
                     baseline=true;
-                }
+                }catch(Unavailable|IllegalStateException busy){}
                 if(!leader&&incoming!=null)update=null;
                 send(out,update);
                 if(leader)incoming=receive(in);
@@ -104,14 +111,14 @@ public final class ClipLink {
                 // Local changes on return supersede older deferred remote content.
                 if(update!=null)pending=null;
                 if(incoming!=null)pending=incoming;
-                if(pending!=null&&adapter.available()&&!stopped.get()){
+                if(pending!=null&&adapter.available()&&!stopped.get())try{
                     adapter.write(pending);
                     if(history!=null)history.record(pending);
-                    previous=adapter.read();
-                    baseline=true;
-                    pending=null;
-                }
-                if(leader)Thread.sleep(850);
+                    previous=pending;pending=null;baseline=true;
+                    Item applied=adapter.read();
+                    if(applied!=null)previous=applied;
+                }catch(Unavailable|IllegalStateException busy){/* Retry pending writes on the next round. */}
+                if(leader)Thread.sleep(160);
             }
         }catch(Exception e){if(!stopped.get())throw new IOException("Clipboard disconnected",e);}
         finally{finish();}

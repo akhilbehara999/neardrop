@@ -12,7 +12,11 @@
   <a href="https://github.com/akhilbehara999/neardrop/actions/workflows/verify.yml"><img alt="NearDrop build and test status" src="https://github.com/akhilbehara999/neardrop/actions/workflows/verify.yml/badge.svg?branch=main"></a>
 </p>
 
-## Download NearDrop 0.6.2
+## NearDrop 0.6.3 · local build
+
+Use the matching 0.6.3 APK and Windows build for the new QR flow. The public downloads below are for the previous release.
+
+### Published downloads · 0.6.2
 
 Install the same version on both devices. For most phones, choose the **universal APK**.
 
@@ -39,13 +43,16 @@ Install the same version on both devices. For most phones, choose the **universa
 ## Send a file
 
 1. Connect both devices to the same Wi-Fi or hotspot.
-2. Choose **Send → Browse files**, select your files, then press **Send**.
-3. On the other device, open **Receive**. Enter the six digits, scan the QR on Android or import the QR image on Windows. With discovery off, use the QR.
-4. Compare the confirmation digits and approve the connection on the sender. Review the incoming files on the receiver before accepting.
+2. Choose **Send → Browse files**. After you select files, a fresh QR and six-digit code appear. Keep the QR private.
+3. On the other device, open **Receive**. On Android, scan the QR for immediate pairing. On Windows, type the six digits and compare the confirmation digits with the sender. Enable discovery on the sender for code entry.
+4. On Windows the **Send** button turns green when paired. Press it to send. On Android, use **Send** after a scan or **Connect & send** when confirming a typed code.
+5. Review the files on the receiving device. After delivery, the file connection closes. Select your next batch for a new code.
 
 On Windows, drop files onto Send or choose **Send with NearDrop** in Explorer. On Android you can also use the system Share menu. Find your transfers under **Settings → Transfers** on Windows or **Transfers** on Android.
 
 ## Inside NearDrop
+
+![Windows file pairing](docs/screenshots/desktop-pair.png)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/desktop-home-dark.png">
@@ -58,7 +65,7 @@ On Windows, drop files onto Send or choose **Send with NearDrop** in Explorer. O
   <img src="docs/screenshots/android-receive.png" width="31%" alt="Enter a code or scan a QR">
 </p>
 
-These screens were rendered from 0.6.2. The example QR uses a test address.
+The Windows file panels below show 0.6.3. Other examples show 0.6.2. Example QR images are for illustration only.
 
 <details>
 <summary>More screens</summary>
@@ -71,7 +78,12 @@ These screens were rendered from 0.6.2. The example QR uses a test address.
 
 </details>
 
-## What changed in 0.6.2
+## What changed in 0.6.3
+
+- File transfers use one-time pairing. Windows shows a QR beside the queue, a connection-aware Send button and inline progress. Receive uses six digits.
+- Clipboard sync has its own QR and stays connected independently of file transfers.
+
+### Earlier changes in 0.6.2
 
 - Windows opens with three round buttons on a soft gradient. Buttons respond to hover and press, and page transitions follow the Windows animation preference. Press **Esc** to return home.
 - Both apps have three settings switches for dark mode, discovery and synced text history.
@@ -82,11 +94,11 @@ These screens were rendered from 0.6.2. The example QR uses a test address.
 
 1. On Windows, select **Send → Sync clipboard** to display a QR.
 2. On Android, tap **Send → Sync clipboard** and point the phone at the Windows QR.
-3. Compare the confirmation digits and approve clipboard sync on both screens. Copy new text or an image to share it.
+3. Scanning the clipboard QR enables two-way sync immediately. Only scan a trusted PC. Copy new text or an image to share it.
 
 Back keeps the link. Android pauses clipboard access when NearDrop loses focus or the phone locks. Returning can sync the latest copy. Selecting text or a photo alone does not share it. Use **Share → NearDrop → Copy and sync** for supported content.
 
-Five idle minutes end sync. Disconnect before copying passwords or codes because sensitive-content filters can miss them.
+Sync stays active until stopped or disconnected. Disconnect before copying passwords or codes because sensitive-content filters can miss them.
 
 <details>
 <summary>Clipboard limits and history</summary>

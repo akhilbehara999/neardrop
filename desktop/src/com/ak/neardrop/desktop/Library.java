@@ -2,7 +2,7 @@ package com.ak.neardrop.desktop;
 
 import com.ak.neardrop.core.Previews;
 import javax.swing.*;
-import javax.swing.filechooser.FileNameExtensionFilter;
+
 import javax.imageio.*;
 import java.io.*;
 import java.awt.*;
@@ -42,27 +42,36 @@ final class Library {
             if(data!=null)SwingUtilities.invokeLater(()->target.setIcon(icon(data,size)));
         });
     }
-    static File[] choose(JFrame owner){
-        JFileChooser picker=new JFileChooser();
-        picker.setMultiSelectionEnabled(true);
-        picker.addChoosableFileFilter(new FileNameExtensionFilter("Photos","png","jpg","jpeg","webp","gif","bmp"));
-        picker.addChoosableFileFilter(new FileNameExtensionFilter("Videos","mp4","mkv","avi","mov","webm"));
-        picker.addChoosableFileFilter(new FileNameExtensionFilter("Documents","pdf","docx","xlsx","pptx","txt","csv","md"));
-        picker.addChoosableFileFilter(new FileNameExtensionFilter("Apps and installers","msi","exe","apk","apks"));
-        JPanel preview=Design.stack();preview.setPreferredSize(new Dimension(175,240));picker.setAccessory(preview);
-        picker.addPropertyChangeListener(JFileChooser.SELECTED_FILES_CHANGED_PROPERTY,e->{
-            File[] selected=picker.getSelectedFiles();
-            preview.removeAll();
-            long bytes=0;
-            for(File f:selected)bytes+=f.length();
-            preview.add(new JLabel(selected.length+" selected • "+String.format(java.util.Locale.ROOT,"%.2f MiB",bytes/1048576d)));
-            JPanel grid=new JPanel(new GridLayout(0,2,5,5));preview.add(grid);
-            for(int i=0;i<Math.min(6,selected.length);i++){
-                JLabel tile=new JLabel(picker.getIcon(selected[i]));grid.add(tile);
-                tile.setToolTipText(selected[i].getName());thumbnail(selected[i],tile,64);
-            }
-            preview.revalidate();preview.repaint();
-        });
-        return picker.showOpenDialog(owner)==JFileChooser.APPROVE_OPTION?picker.getSelectedFiles():new File[0];
+    static File[] choose()throws Exception{
+        String script="Add-Type -AssemblyName System.Windows.Forms;"+
+            "[System.Windows.Forms.Application]::EnableVisualStyles();"+
+            "$picker=New-Object System.Windows.Forms.OpenFileDialog;"+
+            "$picker.AutoUpgradeEnabled=$true;$picker.Multiselect=$true;"+
+            "$picker.Title='Choose files to send';"+
+            "if($picker.ShowDialog() -eq 'OK'){foreach($name in $picker.FileNames){[Console]::WriteLine($name)}}";
+        return launch(script).lines().filter(name->!name.isEmpty()).map(File::new).toArray(File[]::new);
+    }
+
+    // Invoke the Windows shell folder picker on an STA thread outside the EDT.
+    // No user-controlled text is interpolated into the command.
+    static File folder()throws Exception{
+        String script=
+            "$shell=New-Object -ComObject Shell.Application;"+
+            "$path=$shell.BrowseForFolder(0,'Choose a folder',0x51,0);"+
+            "if($path){[Console]::Write($path.Self.Path)}";
+        String path=launch(script);
+        if(path.isEmpty())return null;
+        File folder=new File(path);
+        if(!folder.isDirectory())throw new IOException("Choose a local folder");
+        return folder;
+    }
+    private static String launch(String script)throws Exception{
+        script="$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"+script;
+        File ps=new File(System.getenv("SystemRoot"),"System32/WindowsPowerShell/v1.0/powershell.exe");
+        Process picker=new ProcessBuilder(ps.toString(),"-NoProfile","-STA","-WindowStyle","Hidden","-Command",script)
+            .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+        String path=new String(picker.getInputStream().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8);
+        if(picker.waitFor()!=0)throw new IOException("Windows picker unavailable");
+        return path;
     }
 }

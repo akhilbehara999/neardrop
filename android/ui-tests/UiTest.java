@@ -74,7 +74,7 @@ public class UiTest{
     Field status=MainActivity.class.getDeclaredField("transferStatus");status.setAccessible(true);status.set(a,"Ready to send");
     go(a,"showActive");render(root,"selection");
     Assert.assertNull(label(root,"Ready to share"));
-    label(root,"Send").performClick();
+    label(root,"Show QR and code").performClick();
     Field screen=MainActivity.class.getDeclaredField("screen");screen.setAccessible(true);
     Assert.assertEquals("invite",screen.get(a));
     go(a,"endInvite");
@@ -90,7 +90,7 @@ public class UiTest{
     qr.setPixels(pixels,0,640,0,0,640,640);
     draw.invoke(a,panel,qr,"042618",false);render(root,"invite");
     Assert.assertNotNull(label(root,"042618"));
-    a.onBackPressed();Assert.assertNotNull(label(root,"Send"));
+    a.onBackPressed();Assert.assertNotNull(label(root,"Show QR and code"));
     go(a,"discardPending");go(a,"showSend");
     ((View)label(root,"Sync clipboard").getParent().getParent()).performClick();
     Assert.assertEquals("send",screen.get(a));
@@ -140,4 +140,7 @@ public class UiTest{
     Dialog review=org.robolectric.shadows.ShadowDialog.getLatestDialog();
     Assert.assertNotNull(label(review.getWindow().getDecorView(),"Send text"));
     review.dismiss();
+    go(a,"sendEnded");
+    Field peer=MainActivity.class.getDeclaredField("peer");peer.setAccessible(true);
+    Assert.assertNull("Finished file batch must release its pairing",peer.get(a));
  }}

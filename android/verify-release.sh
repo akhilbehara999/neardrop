@@ -12,13 +12,13 @@ if [[ "${NEARDROP_PREVIEW:-0}" == 1 ]]; then
     package=com.ak.neardrop.preview
 fi
 for variant in arm64-v8a armeabi-v7a x86_64 universal; do
-    p="$OUT/NearDrop-0.6.2-$variant.apk"
+    p="$OUT/NearDrop-0.6.3-$variant.apk"
     test -s "$p"
     "$BT/zipalign" -c -P 16 4 "$p" >/dev/null
     cert=$("$BT/apksigner" verify --print-certs "$p" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
     [[ "$cert" == "$EXPECTED_CERT" ]] || { echo "Certificate mismatch for $variant"; exit 1; }
     badging=$("$BT/aapt" dump badging "$p")
-    grep -Fq "package: name='$package' versionCode='12' versionName='0.6.2'" <<<"$badging"
+    grep -Fq "package: name='$package' versionCode='13' versionName='0.6.3'" <<<"$badging"
     grep -Fxq "application-label:'NearDrop'" <<<"$badging"
     grep -Fq "sdkVersion:'28'" <<<"$badging"
     grep -Fq "targetSdkVersion:'35'" <<<"$badging"

@@ -96,7 +96,7 @@ final class OrbitButton extends JButton {
         g.drawString(getText(),cx-g.getFontMetrics().stringWidth(getText())/2,baseline);
         String hint=switch(glyph){
             case "send" -> "Files and clipboard";
-            case "receive" -> "Code or QR image";
+            case "receive" -> "Enter a six-digit code";
             default -> "Preferences and history";
         };
         g.setColor(Design.MUTED);g.setFont(Design.font(15,false));

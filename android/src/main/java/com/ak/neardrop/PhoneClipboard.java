@@ -27,15 +27,21 @@ final class PhoneClipboard implements ClipLink.Adapter {
     private void check()throws IOException{
         for(int i=0;i<12&&!screen.hasWindowFocus();i++)android.os.SystemClock.sleep(50);
         if(!available())
-            throw new IOException("Foreground required");
+            throw new ClipLink.Unavailable();
     }
     public ClipLink.Item read()throws Exception{
+        try{return readCurrent();}
+        catch(SecurityException|FileNotFoundException transientGrant){stamp=-1;throw new ClipLink.Unavailable();}
+    }
+    private ClipLink.Item readCurrent()throws Exception{
         check();
         ClipDescription desc=clipboard.getPrimaryClipDescription();
-        if(desc==null||desc.getExtras()!=null&&desc.getExtras().getBoolean("android.content.extra.IS_SENSITIVE"))return null;
+        if(desc==null){check();return null;}
+        if(desc.getExtras()!=null&&desc.getExtras().getBoolean("android.content.extra.IS_SENSITIVE"))return null;
         if(stamp==desc.getTimestamp()&&stamp>0)return cached;
         ClipData clip=clipboard.getPrimaryClip();
-        if(clip==null||clip.getItemCount()!=1)return null;
+        if(clip==null){check();throw new ClipLink.Unavailable();}
+        if(clip.getItemCount()!=1)return null;
         desc=clip.getDescription();
         if(desc.getExtras()!=null&&desc.getExtras().getBoolean("android.content.extra.IS_SENSITIVE"))return null;
         stamp=desc.getTimestamp();cached=null;

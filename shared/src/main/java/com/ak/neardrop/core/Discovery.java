@@ -41,7 +41,10 @@ public final class Discovery {
 
     private Discovery() {}
     private static final int SEND_PORT=44839;
-    private static final String JOIN="ND-JOIN-1";
+    private static final String JOIN="ND-JOIN-1", DIRECT="ND-SCAN-2";
+    public static boolean directQR(String code){
+        return code!=null&&(code.startsWith("NDS2|")||code.startsWith("NDC2|"));
+    }
     public static Advertiser invite(InetAddress address,String name,Approval approval,
                                      java.util.function.Consumer<Pairing> connected)throws Exception{
         return new Advertiser(null,safeName(name),approval,null,address,Objects.requireNonNull(connected));
@@ -50,14 +53,16 @@ public final class Discovery {
         return scan(timeout,null,SEND_PORT);
     }
     public static void join(Pairing receiver,String name,Nearby sender,String code,String request,AtomicBoolean cancel)throws Exception{
-        if(code!=null && code.startsWith("NDS1|")){
+        boolean direct=directQR(code);
+        if(direct||code!=null && code.startsWith("NDS1|")){
             if(code.length()>256)throw new IOException("Invalid QR");
             String[] fields=code.split("[|]",-1);
             if(fields.length!=5)throw new IOException("Invalid QR");
             sender=new Nearby("Sender",fields[1],Integer.parseInt(fields[2]),fields[3]);
             code=fields[4];
+            if(direct&&!Pairing.hex64(code))throw new IOException("Invalid invitation");
         }
-        if(code==null||!code.matches("[0-9]{6}"))throw new IOException("Enter six digits");
+        if(code==null||!direct&&!code.matches("[0-9]{6}"))throw new IOException("Enter six digits");
         List<Nearby> choices=sender==null?senders(1350):Collections.singletonList(sender);
         int attempts=0;
         for(Nearby candidate:choices){
@@ -114,12 +119,32 @@ public final class Discovery {
 
     public static final class Advertiser implements AutoCloseable {
         private final java.util.function.Consumer<Pairing> connected;
+        // The QR carries an independent one-time secret, never advertised over UDP.
+        private volatile String scanSecret;
+        private volatile long scanDeadline;
+        private final AtomicBoolean redeemed=new AtomicBoolean();
+        public synchronized String directInvitation(boolean clipboard){
+            if(connected==null||redeemed.get())throw new IllegalStateException();
+            if(scanSecret==null){
+                byte[] secret=new byte[32];RANDOM.nextBytes(secret);
+                scanDeadline=System.nanoTime()+TimeUnit.MINUTES.toNanos(5);
+                scanSecret=TransferEngine.hex(secret);
+            }
+            return (clipboard?"NDC2|":"NDS2|")+boundAddress.getHostAddress()+"|"+pairServer.getLocalPort()+"|"+fingerprint+"|"+scanSecret;
+        }
         public String invitation(){
             if(connected==null)throw new IllegalStateException();
             return "NDS1|"+boundAddress.getHostAddress()+"|"+pairServer.getLocalPort()+"|"+fingerprint+"|"+pin;
         }
         private final Pairing pairing;
-        private final String pin = sixDigits();
+        private final String pin = nextPin();
+        private static String previousPin;
+        private static synchronized String nextPin(){
+            String next;
+            do{next=sixDigits();}while(next.equals(previousPin));
+            previousPin=next;
+            return next;
+        }
         private int failures;
         public String pin() { return pin; }
         private final Approval approval;
@@ -190,7 +215,7 @@ public final class Discovery {
             return s.substring(0, 4) + "-" + s.substring(4, 8) + "-" + s.substring(8, 12);
         }
 
-        public boolean isActive() { return !closed.get() && System.nanoTime() < expires; }
+        public boolean isActive() { return !closed.get() && System.nanoTime() < expires && (scanSecret==null||System.nanoTime()<scanDeadline); }
 
         private void udpLoop() {
             // Strictly bounded local response rate and memory. Reject off-subnet,
@@ -277,8 +302,13 @@ public final class Discovery {
             DataInputStream in = new DataInputStream(socket.getInputStream());
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             String protocol = readText(in, 24);
-            if ((!visible&&connected==null)||(connected!=null)!=JOIN.equals(protocol)) return;
-            if (PIN_MAGIC.equals(protocol)||JOIN.equals(protocol)) {
+            boolean direct=DIRECT.equals(protocol);
+            if ((!visible&&connected==null)||(connected!=null)!=(JOIN.equals(protocol)||direct))return;
+            if(direct){
+                if(scanSecret==null||redeemed.get()||!isActive())return;
+                String secret=readText(in,64);
+                if(!MessageDigest.isEqual(scanSecret.getBytes(StandardCharsets.US_ASCII),secret.getBytes(StandardCharsets.US_ASCII)))return;
+            }else if (PIN_MAGIC.equals(protocol)||JOIN.equals(protocol)) {
                 if (failures >= 5) return;
                 failures++;
                 PinExchange.verify(in,out,true,pin,fingerprint);
@@ -290,9 +320,9 @@ public final class Discovery {
 
             Pairing destination=connected==null?null:Pairing.parse(readText(in,MAX_PACKET));
             if(destination!=null&&!host.equals(destination.host))return;
-            boolean allowed = false;
+            boolean allowed = direct;
             Future<Boolean> future = null;
-            try {
+            if(!direct)try {
                 future = approvalWorker.submit(() -> isActive() && approval.approve(name, host, requestCode));
                 activeApproval = future;
                 allowed = Boolean.TRUE.equals(future.get(APPROVAL_MS, TimeUnit.MILLISECONDS));
@@ -304,7 +334,7 @@ public final class Discovery {
                 if (future != null && !future.isDone()) future.cancel(true);
                 activeApproval = null;
             }
-            if (!isActive() || !allowed) {
+            if (!isActive() || !allowed || (scanSecret!=null&&!redeemed.compareAndSet(false,true))) {
                 out.writeByte(0);
                 out.flush();
                 return;
@@ -467,9 +497,11 @@ public final class Discovery {
             if (cancelled(cancelled)) throw new InterruptedIOException("Pairing cancelled");
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             DataInputStream in = new DataInputStream(socket.getInputStream());
-            writeText(out, receiver!=null?JOIN:pin==null?MAGIC:PIN_MAGIC, 24);
+            boolean direct=receiver!=null&&pin!=null&&Pairing.hex64(pin);
+            writeText(out, direct?DIRECT:receiver!=null?JOIN:pin==null?MAGIC:PIN_MAGIC, 24);
+            if(direct)writeText(out,pin,64);
             out.flush();
-            if(pin!=null) PinExchange.verify(in,out,false,pin,nearby.fingerprint);
+            if(pin!=null&&!direct) PinExchange.verify(in,out,false,pin,nearby.fingerprint);
             if(cancelled(cancelled))throw new InterruptedIOException("Pairing cancelled");
             writeText(out, safeName(senderName), MAX_NAME_BYTES);
             writeText(out, requestCode, 8);

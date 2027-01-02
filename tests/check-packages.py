@@ -5,7 +5,7 @@ import subprocess
 import sys
 out=Path(sys.argv[1])
 android_only = "--android-only" in sys.argv[2:]
-version = "0.6.2"
+version = "0.6.3"
 apks=list(Path("android/build").glob(f"NearDrop-{version}-*.apk"))
 assert len(apks)==4
 for apk in apks:
@@ -23,9 +23,9 @@ for apk in apks:
     print(apk.name,'verified')
 if android_only:
     sys.exit(0)
-with ZipFile(out/'NearDrop-0.6.2-Windows-x64.zip') as z:
-    jar=z.read("NearDrop-0.6.2-Windows-x64/NearDrop.jar")
-    assert jar==Path('desktop/build/NearDrop-0.6.2-Windows-x64/NearDrop.jar').read_bytes()
+with ZipFile(out/'NearDrop-0.6.3-Windows-x64.zip') as z:
+    jar=z.read("NearDrop-0.6.3-Windows-x64/NearDrop.jar")
+    assert jar==Path('desktop/build/NearDrop-0.6.3-Windows-x64/NearDrop.jar').read_bytes()
     with ZipFile(BytesIO(jar)) as app:
         names=app.namelist()
         assert any(n.endswith("/ClipHistory.class") for n in names)

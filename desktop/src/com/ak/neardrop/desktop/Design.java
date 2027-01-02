@@ -206,6 +206,8 @@ final class Design {
                 if(!isEnabled())color=primary?LINE:CREAM;
                 else if(getModel().isPressed())color=black?new Color(58,54,48):primary?new Color(204,61,27):MINT;
 
+                if(getClientProperty("connectionColor") instanceof Color tint)
+                    color=getModel().isPressed()?tint.darker():tint;
                 g.setColor(color);g.fillRoundRect(0,0,getWidth()-1,getHeight()-1,20,20);
                 if(!primary&&!black){g.setColor(LINE);g.drawRoundRect(0,0,getWidth()-1,getHeight()-1,20,20);}
                 highlight(g,this);g.dispose();super.paintComponent(raw);

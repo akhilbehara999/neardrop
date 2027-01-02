@@ -57,22 +57,26 @@ public class MainActivity extends Activity {
         if(scanner!=null)scanner.dismiss();
         super.onPause();
     }
+    private volatile TransferEngine.Receiver clipboardReceiver;
     private void stopLink(){
+        TransferEngine.Receiver oldReceiver=clipboardReceiver;clipboardReceiver=null;
+        if(oldReceiver!=null)oldReceiver.close();
         ClipLink old=link;
         if(old!=null)old.stop();
         link=null;updateLink();stopServiceIfIdle();
     }
     private void updateLink(){
         if(liveButton!=null){
-            liveButton.setText(link!=null?"Clipboard linked  •  Disconnect":"Disconnect");
+            liveButton.setText(link!=null&&!receivingWanted?"Clipboard linked  •  Disconnect":"Disconnect");
             liveButton.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             liveButton.setVisibility(link==null&&peer==null&&!receivingWanted?View.GONE:View.VISIBLE);
         }
     }
     private void disconnect(){
+        if(link!=null&&!receivingWanted){stopLink();showHome();return;}
         if(activeSend){pauseActive();return;}
         if(receivingWanted){stopReceive();return;}
-        clearRecipients();showHome();
+        stopLink();clearRecipients();showHome();
     }
     private void showLinkControl(){
         liveButton=button("Disconnect",false,this::disconnect);
@@ -258,9 +262,9 @@ public class MainActivity extends Activity {
     private TrustedDevices trustedStore;
     private UpdateManager.Release updateRelease;
     private File trustedStoreDir(){return new File(getFilesDir(),"trusted-devices");}
-    private void clearRecipients(){stopLink();peer=null;extraPeers.clear();satisfiedPeers.clear();addingPeer=false;}
+    private void clearRecipients(){peer=null;extraPeers.clear();satisfiedPeers.clear();addingPeer=false;}
     private File export;
-    private String screen="home";
+    private volatile String screen="home";
     private volatile long started;
     private volatile boolean plannerReady;
     private String speedName="";
@@ -527,7 +531,7 @@ public class MainActivity extends Activity {
         divider(tools);
         add(tools,option("Check for updates","transfers",this::checkUpdates),0);
         add(body,tools,10);
-        add(body,centered("NearDrop 0.6.2  •  Update checks use GitHub",13,MUTED,false),18);
+        add(body,centered("NearDrop 0.6.3  •  Update checks use GitHub",13,MUTED,false),18);
     }
     private void networkHelp(){
         LinearLayout content=new LinearLayout(this);content.setOrientation(1);content.setPadding(dp(20),dp(10),dp(20),dp(10));add(content,text("No router? Set up a phone hotspot",18,TEXT,true),0);
@@ -538,7 +542,7 @@ public class MainActivity extends Activity {
     private volatile boolean clipboardInvite,joined;
     private void showSend(){
         if(receivingWanted){error("Tap Disconnect on Home before starting a new transfer.");return;}
-        if(activeSend||!pending.isEmpty()){showActive();return;}
+        if(activeSend||!pending.isEmpty()){if(!activeSend&&peer==null)showInvitation(false);else showActive();return;}
         layout("send","Send","");
         if(draftText!=null){
             add(body,heading("Your message",22),10);
@@ -549,7 +553,7 @@ public class MainActivity extends Activity {
         add(body,choice("Browse files","Photos, videos and documents","file",this::openPicker),8);
         add(body,choice(link==null?"Sync clipboard":"Clipboard linked",
             link==null?"Scan the QR on your Windows PC":"Tap to disconnect","copy",()->{
-                if(link!=null)disconnect();
+                if(link!=null){stopLink();showHome();}
                 else scanPermission();
             }),14);
         if(peer!=null&&link==null)showLinkControl();
@@ -584,9 +588,14 @@ public class MainActivity extends Activity {
             long total=0;for(Staged item:pending)total+=item.length;
             add(body,heading(pending.size()==1?"1 file selected":pending.size()+" files selected",24),6);
             add(body,text(bytes(total),15,MUTED,false),4);
-            add(body,button(peer==null?"Send":"Send to paired device",true,()->{
+            Button submit=button(peer==null?"Show QR and code":"Send",true,()->{
                 if(peer==null)showInvitation(false);else retry();
-            }),18);
+            });
+            if(peer!=null){
+                submit.setBackground(ripple(0xff08784f,0,15));submit.setTextColor(Color.WHITE);
+                add(body,text("Connected • "+peer.host,15,TEXT,true),10);
+            }
+            add(body,submit,18);
             fileRows=new LinearLayout(this);fileRows.setOrientation(1);add(body,fileRows,16);buildRows();
             add(body,button("Discard selection",false,this::cancelActive),12);return;
         }
@@ -755,6 +764,7 @@ public class MainActivity extends Activity {
         }catch(Exception e){if(out!=null)a.failWrite(out);return false;}
     }
     private synchronized void discardPending(){
+        clearRecipients();
         ArrayList<Staged> old=new ArrayList<>(pending);pending.clear();if(!persistState()){pending.addAll(old);status("Could not remove saved transfer state.");return;}for(Staged item:old){item.file.delete();batch.remove(item);}
     }
     private String safeDisplayName(String original,Set<String> used){
@@ -871,7 +881,11 @@ public class MainActivity extends Activity {
         }
         status("Batch processed by "+receivers.size()+" receiver"+(receivers.size()==1?"":"s")+(skippedReceivers.isEmpty()?"":" • some existing files skipped"));satisfiedPeers.clear();skippedReceivers.clear();ui(()->refreshActive());
     }
-    private void sendEnded(){activeSend=false;stagingNow=false;securePeer=false;speed=0;if(discardAfterCancel){discardPending();discardAfterCancel=false;transferStatus="Transfer cancelled";}else if(!pending.isEmpty()){paused=true;if(transferStatus.equals("Ready"))transferStatus="Transfer saved • re-pair if needed";}if(destroyed)return;ui(()->{stopServiceIfIdle();if(screen.equals("active"))showActive();else if(screen.equals("send"))showSend();});}
+    private void sendEnded(){if(pending.isEmpty())clearRecipients();activeSend=false;stagingNow=false;securePeer=false;speed=0;if(discardAfterCancel){discardPending();discardAfterCancel=false;transferStatus="Transfer cancelled";}else if(!pending.isEmpty()){paused=true;if(transferStatus.equals("Ready"))transferStatus="Transfer saved • re-pair if needed";}if(destroyed)return;ui(()->{stopServiceIfIdle();
+        if(screen.equals("active")){
+            if(!pending.isEmpty()&&peer==null&&transferStatus.equals("Ready to send"))showInvitation(false);
+            else showActive();
+        }else if(screen.equals("send"))showSend();});}
     private void status(String s){transferStatus=s;ui(()->{if(statusText!=null)statusText.setText(s);refreshActive();});}
     private synchronized void updateProgress(String name,long done,long total){
         long now=SystemClock.elapsedRealtime();
@@ -915,7 +929,14 @@ public class MainActivity extends Activity {
         receiverWork.submit(()->{
             try{
                 TransferEngine.Receiver r=TransferEngine.listen(ip,receiveDir(),new TransferEngine.Listener(){
-                    public ClipLink link(String host){return acceptLink(host);}
+                    public boolean singleBatch(){return true;}
+                    public void batchFinished(TransferEngine.Receiver session){
+                        ui(()->{
+                            if(session!=receiver)return;
+                            stopReceive();
+                            Toast.makeText(MainActivity.this,"Transfer complete • Pair again for new files",Toast.LENGTH_SHORT).show();
+                        });
+                    }
                     public String clipboard(String host,String offer){return receiveClip(host,offer);}
                     public boolean accept(String n,long b){return askConsent(n,b);}
                     public boolean acceptBatch(List<TransferEngine.Offer> offers){return askBatchConsent(offers);}
@@ -967,19 +988,27 @@ public class MainActivity extends Activity {
         inviteLock=multicastLock("NearDrop:Sender");
         discoveryWork.submit(()->{
             try{
+                AtomicBoolean approvedSend=new AtomicBoolean();
                 Discovery.Advertiser a=Discovery.invite(addresses.get(0),deviceName(),
-                    (n,h,c)->approveJoin(epoch,n,h,c),p->ui(()->{
+                    (n,h,c)->{
+                        boolean allow=prefs().getBoolean("visible",true)&&approveJoin(epoch,n,h,c);
+                        approvedSend.set(allow);return allow;
+                    },p->ui(()->{
                         if(epoch!=inviteEpoch||!"invite".equals(screen))return;
                         clearRecipients();peer=p;
                         if(clipboardInvite){
                             layout("linked","Sync clipboard","");add(body,button("Enable sync",true,()->startLink(p)),12);
                             startLink(p);
-                        }else if(!pending.isEmpty())retry();
+                        }else if(!pending.isEmpty()){
+                            endInvite();
+                            if(approvedSend.get())retry();
+                            else{transferStatus="Ready to send";showActive();}
+                        }
                         else showSend();
                     }));
                 if(epoch!=inviteEpoch){a.close();return;}
                 a.visible(!clipboardInvite&&prefs().getBoolean("visible",true));
-                String payload=a.invitation();
+                String payload=a.directInvitation(false);
                 Bitmap bitmap=null;
                 try{
                     int side=640;
@@ -1108,8 +1137,58 @@ public class MainActivity extends Activity {
         code.requestFocus();
         code.postDelayed(()->{if(d.isShowing())getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(code,0);},160);
     }
+    // Dedicated receiver: this credential can never authorize a file offer.
+    private void connectClipboard(String code){
+        ArrayList<InetAddress> ips=localAddresses();
+        if(ips.isEmpty()){networkHelp();return;}
+        if(link!=null||clipboardReceiver!=null)return;
+        layout("linking","Sync clipboard","");
+        add(body,centered("Connecting to Windows…",16,MUTED,false),36);
+        AtomicBoolean cancelled=new AtomicBoolean();
+        receiverWork.submit(()->{
+            TransferEngine.Receiver created=null;
+            try{
+                TransferEngine.Receiver r=TransferEngine.listen(ips.get(0),new File(getCacheDir(),"sync-session"),new TransferEngine.Listener(){
+                    private final AtomicBoolean claimed=new AtomicBoolean();
+                    public boolean accept(String n,long size){return false;}
+                    public void progress(String n,long d,long t){}
+                    public void completed(String n,File f){}
+                    public void status(String msg){}
+                    public ClipLink link(String host){
+                        if(!claimed.compareAndSet(false,true))return null;
+                        CompletableFuture<ClipLink> result=new CompletableFuture<>();
+                        ui(()->{
+                            if(!foreground||link!=null||clipboardReceiver==null||!"linking".equals(screen)){
+                                result.complete(null);return;
+                            }
+                            final ClipLink[] owner=new ClipLink[1];
+                            owner[0]=new ClipLink(new PhoneClipboard(MainActivity.this,()->{
+                                if(link==owner[0]){stopLink();if("home".equals(screen)||"send".equals(screen))showHome();}
+                            }),snippets,true);
+                            link=owner[0];beginSession("Clipboard linked • tap to disconnect");
+                            showHome();
+                            if(!result.complete(link))stopLink();
+                        });
+                        try{return result.get(10,TimeUnit.SECONDS);}
+                        catch(Exception e){result.complete(null);return null;}
+                    }
+                });
+                created=r;
+                clipboardReceiver=r;
+                if(destroyed||!"linking".equals(screen)){r.close();clipboardReceiver=null;return;}
+                Discovery.join(r.pairing(),deviceName(),null,code,Discovery.sixDigits(),cancelled);
+                ui(()->body.postDelayed(()->{
+                    if(clipboardReceiver==r&&link==null){stopLink();showSend();statusToast("Connection timed out. Scan a new QR.");}
+                },15000));
+            }catch(Exception e){
+                if(created!=null)created.close();
+                ui(()->{if("linking".equals(screen)){stopLink();showSend();statusToast("Check Wi-Fi and scan a new clipboard QR.");}});
+            }
+        });
+    }
+    private void statusToast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     private void connectCode(String code){
-        if(!code.matches("[0-9]{6}")&&!code.startsWith("NDS1|")){error("Scan a NearDrop sender QR.");return;}
+        if(!code.matches("[0-9]{6}")&&!code.startsWith("NDS1|")&&!code.startsWith("NDS2|")){error("Scan a NearDrop sender QR.");return;}
         if(receivingWanted||activeSend)return;
         ArrayList<InetAddress> ips=localAddresses();
         if(ips.isEmpty()){networkHelp();return;}
@@ -1121,20 +1200,22 @@ public class MainActivity extends Activity {
         AtomicBoolean canceled=new AtomicBoolean();
         String request=Discovery.sixDigits();
         LinearLayout panel=matchPanel("Confirm on the sender",request);
-        Dialog wait=sheet(panel);
-        add(panel,button("Cancel",false,wait::cancel),16);
-        wait.setOnCancelListener(d->{canceled.set(true);if(receiver==r)stopReceive();});
+        Dialog wait=Discovery.directQR(code)?null:sheet(panel);
+        if(wait!=null){
+            add(panel,button("Cancel",false,wait::cancel),16);
+            wait.setOnCancelListener(d->{canceled.set(true);if(receiver==r)stopReceive();});
+        }
         discoveryWork.submit(()->{
             try{
                 Discovery.join(r.pairing(),deviceName(),device,code,request,canceled);
                 ui(()->{
-                    wait.dismiss();
+                    if(wait!=null)wait.dismiss();
                     if(receiver!=r||canceled.get())return;
                     joined=true;showReceive(r.pairing());
                     beginSession("Receiving • tap to open NearDrop");
                 });
             }catch(Exception e){ui(()->{
-                wait.dismiss();
+                if(wait!=null)wait.dismiss();
                 if(receiver!=r||canceled.get())return;
                 stopReceive();showReceive(null);
                 error("Couldn’t connect. Check the code and use the same Wi-Fi.");
@@ -1190,7 +1271,7 @@ public class MainActivity extends Activity {
         boolean accepted=receivingWanted&&answer.get();synchronized(this){if(approval==latch)approval=null;}ui(()->{AlertDialog old=owned.get();if(old!=null)old.dismiss();if(approvalDialog==old)approvalDialog=null;});return accepted;
     }
     private void stopReceive(){
-        receiveGeneration++;joined=false;stopLink();receivingWanted=false;releaseReceiverLock();releaseDiscoveryLock();if(approval!=null)approval.countDown();TransferEngine.Receiver r=receiver;receiver=null;
+        receiveGeneration++;joined=false;receivingWanted=false;releaseReceiverLock();releaseDiscoveryLock();if(approval!=null)approval.countDown();TransferEngine.Receiver r=receiver;receiver=null;
         if(r!=null)receiverWork.submit(()->{try{r.close();}catch(Exception ignored){}});
         stopServiceIfIdle();showHome();
     }
@@ -1282,7 +1363,7 @@ public class MainActivity extends Activity {
         layout("updates","Check for updates","NearDrop contacts GitHub only during this requested check. No automatic installation.");
         TextView report=text("Checking published releases…",15,TEXT,false);LinearLayout c=card();add(c,report,0);add(body,c,3);
         discoveryWork.submit(()->{try{
-            UpdateManager.Release release=UpdateManager.check("0.6.2","universal.apk");updateRelease=release;
+            UpdateManager.Release release=UpdateManager.check("0.6.3","universal.apk");updateRelease=release;
             ui(()->{if(!screen.equals("updates"))return;report.setText(release.isNewer?"New version "+release.version+(release.prerelease?" (test release)":"")+"\n\nSHA-256: "+release.sha256:"NearDrop is up to date with the latest release available.");
                 if(release.isNewer)add(c,button("Open release download",true,()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(release.downloadUrl.toString())));}catch(Exception e){error("No browser can open the download.");}}),12);if(release.isNewer)add(c,button("Verify downloaded APK",false,()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,VERIFY_APK);}),8);});
         }catch(Exception e){ui(()->{if(screen.equals("updates"))report.setText("Update check unavailable. Internet access is optional for NearDrop.\n"+safe(e));});}});
@@ -1424,6 +1505,7 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Keep editing",(d,w)->clipboardDialog(draftText)).show();
             return;
         }
+        if("linking".equals(screen)){stopLink();showSend();return;}
         if("joining".equals(screen)){stopReceive();return;}
         if("invite".equals(screen)){
             if(clipboardInvite)showSend();else showActive();
@@ -1460,7 +1542,7 @@ public class MainActivity extends Activity {
         frame.addView(surface,new FrameLayout.LayoutParams(-1,-1));
         frame.addView(new ScanGuide(this),new FrameLayout.LayoutParams(-1,-1));
         root.addView(frame,new LinearLayout.LayoutParams(-1,0,1));
-        add(root,centered(sync?"Windows  ›  Send  ›  Sync clipboard":"Fit the sender’s QR inside the frame",15,Color.WHITE,false),18);
+        add(root,centered(sync?"Scan to sync new copies both ways until disconnected. Avoid copying secrets.":"Fit the sender’s QR inside the frame",15,Color.WHITE,false),18);
         LinearLayout controls=horizontal();controls.setPadding(dp(20),0,dp(20),dp(26));
         Button light=button("Flashlight",false,()->{});
         light.setOnClickListener(v->{
@@ -1474,7 +1556,14 @@ public class MainActivity extends Activity {
         });
         if(sync)add(controls,light,0);else MobileUi.pair(controls,light,button("Enter code",true,()->{dlg.dismiss();senderCode(null);}));
         add(root,controls,18);dlg.setContentView(root);
-        surface.result=code->{if(!dlg.isShowing())return;dlg.dismiss();connectCode(code);};
+        surface.result=code->{
+            if(!dlg.isShowing())return;
+            dlg.dismiss();
+            if(sync&&code.startsWith("NDC2|"))connectClipboard(code);
+            else if(sync||code.startsWith("NDC2|"))
+                Toast.makeText(this,sync?"Scan the Sync clipboard QR on Windows":"Use Send → Sync clipboard for this QR",Toast.LENGTH_LONG).show();
+            else connectCode(code);
+        };
         surface.unavailable=()->{if(dlg.isShowing()){dlg.dismiss();if(sync)error("Camera unavailable. Try again.");else senderCode(null);}};
         scanner=dlg;dlg.setOnDismissListener(d->{surface.release();scanner=null;});dlg.show();dlg.getWindow().setLayout(-1,-1);
     }
@@ -1512,7 +1601,7 @@ public class MainActivity extends Activity {
             try{decoder.submit(()->{try{
                 int side=Math.min(w,h);PlanarYUVLuminanceSource src=new PlanarYUVLuminanceSource(snapshot,w,h,(w-side)/2,(h-side)/2,side,side,false);
                 MultiFormatReader reader=new MultiFormatReader();Map<DecodeHintType,Object> hints=new EnumMap<>(DecodeHintType.class);hints.put(DecodeHintType.POSSIBLE_FORMATS,Collections.singletonList(BarcodeFormat.QR_CODE));hints.put(DecodeHintType.TRY_HARDER,true);
-                Result r=reader.decode(new BinaryBitmap(new HybridBinarizer(src)),hints);if(r.getText().startsWith("NDS1|")&&closed.compareAndSet(false,true))ui(()->{if(result!=null)result.accept(r.getText());});
+                Result r=reader.decode(new BinaryBitmap(new HybridBinarizer(src)),hints);if((r.getText().startsWith("NDS1|")||Discovery.directQR(r.getText()))&&closed.compareAndSet(false,true))ui(()->{if(result!=null)result.accept(r.getText());});
             }catch(Exception ignored){}finally{busy.set(false);}});}catch(RejectedExecutionException e){busy.set(false);}
         }
         void release(){closed.set(true);if(camera!=null){try{camera.setPreviewCallback(null);camera.stopPreview();}catch(Exception ignored){}camera.release();camera=null;}decoder.shutdownNow();}
